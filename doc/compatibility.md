@@ -12,6 +12,7 @@ are not supported.
 | Humble | CI-tested, apt | Stock tracetools has no LTTng backend, so this is the zero-rebuild option there. |
 | Jazzy | CI-tested, apt | tracetools is LTTng-enabled; the probe forwards, so a tracing session runs alongside. |
 | Kilted | CI-tested, apt | |
+| Lyrical | CI-tested, apt | tracetools moved LTTng into `libtracetools_provider.so`; the probe forwards the same way and the LTTng coexistence test runs. |
 | Rolling | non-blocking CI lane | Watches upstream changes. |
 
 On Iron and newer the probe also hooks rclcpp's intra-process publish tracepoint, which gives

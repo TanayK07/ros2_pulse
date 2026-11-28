@@ -159,7 +159,7 @@ pipx install ros2-pulse-top
 
 Or `uv tool install ros2-pulse-top`. Containers and the system-pip route: [pulse-top install](tools/pulse-top/#install).
 
-Requires ROS 2 Humble, Jazzy or Kilted (all three are CI-tested on stock `ros:<distro>` images,
+Requires ROS 2 Humble, Jazzy, Kilted or Lyrical (all CI-tested on stock `ros:<distro>` images,
 see [Compatibility](#compatibility)) and a `libtracetools.so` with instrumentation compiled in,
 which is the default on stock and Isaac binaries. Verify with:
 
