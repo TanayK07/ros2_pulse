@@ -70,11 +70,19 @@ def _tracetools_skip_reason():
     # tracetools is compiled with TRACETOOLS_DISABLED-style no-op bodies (not linked against
     # lttng-ust), so an LTTng session captures nothing no matter what we forward, skipping
     # there is correct and expected. Iron+ links the backend in the stock binaries.
-    out = subprocess.run(["ldd", lib], capture_output=True, text=True, check=False)
-    if "lttng-ust" not in out.stdout:
-        return (f"{lib} is not linked against lttng-ust (stock humble ships no-op "
-                "tracepoints; Iron+ required), coexistence untestable here")
-    return None
+    # Lyrical and Rolling split the LTTng side into libtracetools_provider.so next to it
+    # (ros2_tracing's tracetools/CMakeLists.txt); there libtracetools.so itself no longer links
+    # lttng-ust, so check whichever of the two exists.
+    libs = [lib]
+    provider = os.path.join(os.path.dirname(lib), "libtracetools_provider.so")
+    if os.path.exists(provider):
+        libs.append(provider)
+    for cand in libs:
+        out = subprocess.run(["ldd", cand], capture_output=True, text=True, check=False)
+        if "lttng-ust" in out.stdout:
+            return None
+    return (f"{' / '.join(libs)} not linked against lttng-ust (stock humble ships no-op "
+            "tracepoints; Iron+ required), coexistence untestable here")
 
 
 def _viewer():
