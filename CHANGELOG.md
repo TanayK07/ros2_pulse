@@ -5,6 +5,19 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+### Fixed
+- **pulse-check judges jsonl logs by their `partial` flag and skips logs it cannot judge.**
+  A log that marks windows `"partial": true` (jsonl since 0.7.0) is judged on its last
+  complete window in both modes, so `--skip-last` no longer judges the window before the last
+  one of a process killed without an exit window, which could hide a drop. Text logs keep the
+  positional rule. A log with no window to judge (a process that lived under about two
+  windows) is now a note on stderr instead of exit 2 for the whole run; exit 2 remains when no
+  log can be judged, and a file with no probe window is still bad input. A log whose window
+  ended more than two windows plus 5 s before the newest one (a process that exited early) is
+  noted and not judged, so its old rates no longer pass a `min_hz` rule and its spec nodes are
+  reported missing. The window choice and verdict moved into the core (`log_check.hpp`) with
+  unit tests.
+
 ## [0.9.0] - 2026-11-28
 
 pulse-top 0.8.0: every window names the process's DDS domain, and pulse-export labels its series with it. This is also the first release since 0.7.0 to reach the ROS apt repositories, so it carries the 0.8.0 changes below (pulse-export on port 10061, alerting rules) to apt users.

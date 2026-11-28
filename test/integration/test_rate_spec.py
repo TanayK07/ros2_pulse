@@ -185,7 +185,8 @@ def test_pulse_check_cli_verdicts():
 
 
 def test_pulse_check_skip_last_ignores_exit_window():
-    """--skip-last judges the second-to-last window, and refuses a log too short to have one."""
+    """--skip-last judges the second-to-last window of a text log; a log too short to have one
+    is not judged, and alone it leaves nothing to judge (exit 2)."""
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "run.log")
         ph.run_single("talker", out, run_s=6.0, period="1.0")
@@ -197,7 +198,7 @@ def test_pulse_check_skip_last_ignores_exit_window():
         assert ok.returncode == 0, f"expected pass, got {ok.returncode}\n{ok.stdout}{ok.stderr}"
         assert ok.stdout == ""
 
-        # a single-window log must error, not silently fall back to the ramp-up window
+        # a single-window log must not silently fall back to the ramp-up window
         short = _write(d, "short.log", "# ts_ns=1 window_s=5.000000\n"
                                        "TOPIC /chatter 50.000000\n"
                                        "PUB /chatter inter=50.000000 intra=0.000000\n")
@@ -205,6 +206,55 @@ def test_pulse_check_skip_last_ignores_exit_window():
                              capture_output=True, text=True)
         assert few.returncode == 2, f"expected exit 2\n{few.stdout}{few.stderr}"
         assert "--skip-last" in few.stderr
+
+
+def _jsonl_window(ts_s, hz, partial=False, topic="/chatter", node="/poc_talker"):
+    flag = ',"partial":true' if partial else ""
+    return (f'{{"ts_ns":"{1782887150 + ts_s}000000000","window_s":5.000{flag},'
+            f'"topics":[{{"topic":"{topic}","pub_inter_hz":{hz:.6f},"pub_intra_hz":0.000000}}],'
+            f'"endpoints":[],"nodes":["{node}"],"warns":[]}}\n')
+
+
+def test_pulse_check_partial_short_and_stale_logs():
+    """Hand-written jsonl logs, one per process: partial windows are skipped by flag, a
+    process with no complete window is noted and skipped (not exit 2 for the whole run), and
+    a process that exited long before the others is not judged as current state."""
+    with tempfile.TemporaryDirectory() as d:
+        cli = pulse_check_path()
+        spec = _write(d, "spec.yaml", "topics:\n  /chatter: {min_hz: 35, side: pub}\n")
+        main = _write(d, "main.jsonl",
+                      _jsonl_window(2, 30, partial=True) + _jsonl_window(7, 50)
+                      + _jsonl_window(12, 50) + _jsonl_window(13, 2, partial=True))
+        helper = _write(d, "helper.jsonl",
+                        _jsonl_window(5, 1, True, "/h", "/helper")
+                        + _jsonl_window(8, 1, True, "/h", "/helper"))
+
+        for flags in ([], ["--skip-last"]):
+            r = subprocess.run([cli, "--spec", spec, *flags, main, helper],
+                               capture_output=True, text=True)
+            assert r.returncode == 0, f"{flags}: expected pass\n{r.stdout}{r.stderr}"
+            assert r.stdout == ""
+            assert "helper.jsonl' has no complete window" in r.stderr, r.stderr
+
+        # nothing judgeable at all is still exit 2
+        r = subprocess.run([cli, "--spec", spec, "--skip-last", helper],
+                           capture_output=True, text=True)
+        assert r.returncode == 2, f"expected exit 2\n{r.stdout}{r.stderr}"
+        assert "no log has a window to judge" in r.stderr, r.stderr
+
+        # the only /chatter publisher crashed at ~7 s while the rest ran to 56 s: its old 50 Hz
+        # must not pass the rule
+        crashed = _write(d, "crashed.jsonl",
+                         _jsonl_window(2, 30, partial=True) + _jsonl_window(7, 50))
+        rest = _write(d, "rest.jsonl",
+                      _jsonl_window(2, 10, True, "/scan", "/lidar")
+                      + _jsonl_window(55, 10, False, "/scan", "/lidar")
+                      + _jsonl_window(56, 10, True, "/scan", "/lidar"))
+        r = subprocess.run([cli, "--spec", spec, "--skip-last", crashed, rest],
+                           capture_output=True, text=True)
+        assert r.returncode == 1, f"expected exit 1\n{r.stdout}{r.stderr}"
+        assert "WARN TOPIC /chatter hz=0.000000" in r.stdout, r.stdout
+        assert "crashed.jsonl' window ended 48.0 s before" in r.stderr, r.stderr
 
 
 def test_pulse_check_rejects_non_spec_paths_fast():

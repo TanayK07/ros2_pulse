@@ -13,40 +13,48 @@
 // not cost an operator their CI/watchdog gating.
 //
 // Each log is one probed process (the per-PID default output). The verdict is computed from
-// the LAST window of every log, "the system's current state", with per-topic rates summed
-// across logs (a publisher's process and a subscriber's process both report the same topic).
-// Node knowledge is the union over all windows, so a node that died mid-log is reported
-// missing rather than forgotten. Unlike the in-probe alerting, a spec topic that appears in
-// NO log is a violation here (0 Hz): the log set is the whole picture.
+// one window per log, "the system's current state", with per-topic rates summed across logs (a
+// publisher's process and a subscriber's process both report the same topic). Node knowledge
+// is the union over all windows, so a node that died mid-log is reported missing rather than
+// forgotten. Unlike the in-probe alerting, a spec topic that appears in NO log is a violation
+// here (0 Hz): the log set is the whole picture.
+//
+// Which window: a jsonl log that marks windows "partial" (the attach and the exit window, 0.7.0+)
+// is judged on its last complete window. A log without the marker (text, older probe) takes the
+// last window, or with --skip-last the second-to-last: the probe's final window is the atexit
+// flush, a sub-period sliver whose rate is a one-sample estimate, so a post-run CI gate on it can
+// go red on a healthy shutdown. A live watchdog tailing a running stack wants the default.
+//
+// A log with nothing to judge (a process that lived under about two windows) and a log whose
+// window ended long before the newest one (a process that exited early, its old rates are not
+// current) are reported on stderr and left out; see pickJudgedWindows in log_check.hpp.
 //
 // Summing across logs is the publish-side truth (two publisher processes at 10 Hz do produce
 // 20 Hz) and, on the receive side, the DELIVERY rate, issue #1's per-topic semantic, so K
 // subscriber processes on one topic report K x the publish rate. Bound `side: recv` with
 // min_hz for liveness; use `side: pub` when you mean the topic's message rate under a max_hz cap.
 //
-// --skip-last judges the second-to-last window instead. Use it on logs from an EXITED stack:
-// the probe's final window is the atexit flush, a sub-period sliver whose rate is a one-sample
-// estimate, so a post-run CI gate on the true last window can go red on a healthy shutdown.
-// A live watchdog tailing a running stack wants the default (the last window is current state).
-//
 // Exit codes: 0 = all checks pass, 1 = violations (printed to stdout, one per line),
-//             2 = usage / unreadable file / invalid spec / no windows / --skip-last with <2.
+//             2 = usage / unreadable file / invalid spec / a log with no windows / no log with
+//                 a judgeable window / a max_gap_ms rule with no gap data.
 
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 
+#include "ros2_pulse/core/log_check.hpp"
 #include "ros2_pulse/core/log_reader.hpp"
 #include "ros2_pulse/core/rate_spec.hpp"
 
 namespace {
 
-using ros2_pulse::core::evaluateRateSpec;
+using ros2_pulse::core::checkLogs;
+using ros2_pulse::core::eLogPick;
 using ros2_pulse::core::parseLog;
 using ros2_pulse::core::parseRateSpec;
 using ros2_pulse::core::readSpecFile;
-using ros2_pulse::core::sTopicStat;
+using ros2_pulse::core::sLogWindow;
 
 // Logs are written by the probe itself and can legitimately be large (rotation caps them at
 // ROS_TOPIC_STATS_MAX_BYTES, default 10 MiB), so they keep the plain slurp, unlike the spec
@@ -65,61 +73,20 @@ auto readFile(const char* path, std::string& out) -> bool {
     return true;
 }
 
-void addUnique(std::vector<std::string>& v, const std::string& s) {
-    for (const auto& x : v) {
-        if (x == s) {
-            return;
-        }
-    }
-    v.push_back(s);
-}
-
-// Sum rate fields per topic across logs: each log is one process, and the system-wide rate of
-// a topic is what all its endpoints saw combined. On the recv side that is a DELIVERY rate which
-// scales with subscriber count (see the file header), deliberate, and consistent with issue #1.
-void mergeStat(std::vector<sTopicStat>& stats, const sTopicStat& add) {
-    for (auto& s : stats) {
-        if (s.topic == add.topic) {
-            s.pub_inter_hz += add.pub_inter_hz;
-            s.pub_intra_hz += add.pub_intra_hz;
-            s.recv_inter_hz += add.recv_inter_hz;
-            s.recv_intra_hz += add.recv_intra_hz;
-            s.recv_endpoint_seen = s.recv_endpoint_seen || add.recv_endpoint_seen;
-            // Gap fields are MAX, not sum. "Some endpoint of this topic saw a gap this big" is
-            // the alertable statement; adding two logs' gaps would be meaningless. This also
-            // behaves better than the rate fields across logs, which sum to K x the publish rate
-            // for K subscriber processes.
-            if (add.has_pub_max_dt) {
-                s.pub_max_dt_ms = s.has_pub_max_dt
-                                      ? (add.pub_max_dt_ms > s.pub_max_dt_ms ? add.pub_max_dt_ms
-                                                                             : s.pub_max_dt_ms)
-                                      : add.pub_max_dt_ms;
-                s.has_pub_max_dt = true;
-            }
-            if (add.has_recv_max_dt) {
-                s.recv_max_dt_ms = s.has_recv_max_dt
-                                       ? (add.recv_max_dt_ms > s.recv_max_dt_ms
-                                              ? add.recv_max_dt_ms
-                                              : s.recv_max_dt_ms)
-                                       : add.recv_max_dt_ms;
-                s.has_recv_max_dt = true;
-            }
-            return;
-        }
-    }
-    stats.push_back(add);
-}
-
 void usage(std::FILE* to) {
     std::fprintf(to,
                  "usage: pulse-check --spec <spec.yaml> [--skip-last] <log> [<log> ...]\n"
-                 "  Checks the LAST window of each ros2_pulse log against an expected-rate\n"
-                 "  spec. Prints one WARN line per violation.\n"
-                 "  --skip-last  judge the second-to-last window instead. For logs from an\n"
-                 "               EXITED stack: the final window is the atexit flush, a\n"
-                 "               sub-period sliver whose rate is a one-sample estimate.\n"
-                 "               Needs >=2 windows per log (>=3 to clear the ramp-up one).\n"
-                 "  exit 0: all checks pass   1: violations   2: bad input\n");
+                 "  Checks the current window of each ros2_pulse log (one log per process)\n"
+                 "  against an expected-rate spec. Prints one WARN line per violation.\n"
+                 "  jsonl logs that mark windows \"partial\" are judged on their last complete\n"
+                 "  window; other logs on their last window.\n"
+                 "  --skip-last  for logs without the partial marker (text), judge the\n"
+                 "               second-to-last window instead. For logs from an EXITED\n"
+                 "               stack: the final window is the atexit flush, a sub-period\n"
+                 "               sliver whose rate is a one-sample estimate.\n"
+                 "  A log with no complete window, or whose window ended long before the\n"
+                 "  newest one (exited early), is noted on stderr and not judged.\n"
+                 "  exit 0: all checks pass   1: violations   2: bad input or nothing to judge\n");
 }
 
 }  // namespace
@@ -159,55 +126,61 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    std::vector<sTopicStat> stats;
-    std::vector<std::string> active_nodes;
-    std::vector<std::string> known_nodes;
+    std::vector<std::vector<sLogWindow>> logs;
+    logs.reserve(log_paths.size());
     for (const char* path : log_paths) {
         std::string text;
         if (!readFile(path, text)) {
             std::fprintf(stderr, "pulse-check: cannot read log '%s'\n", path);
             return 2;
         }
-        const auto windows = parseLog(text);
-        if (windows.empty()) {
+        logs.push_back(parseLog(text));
+        // No window at all is not a short-lived process (the probe writes nothing until it has
+        // a window), it is a wrong path or a torn file: bad input.
+        if (logs.back().empty()) {
             std::fprintf(stderr, "pulse-check: no probe windows in '%s'\n", path);
             return 2;
         }
-        for (const auto& w : windows) {
-            for (const auto& n : w.nodes) {
-                addUnique(known_nodes, n);
-            }
-        }
-        // Fail loudly rather than silently falling back to the ramp-up window, which the probe
-        // grace-skips for the same reason --skip-last exists.
-        if (skip_last && windows.size() < 2) {
-            std::fprintf(stderr,
-                         "pulse-check: --skip-last needs >=2 windows in '%s' (found %zu)\n",
-                         path, windows.size());
-            return 2;
-        }
-        const auto& last = skip_last ? windows[windows.size() - 2] : windows.back();
-        for (const auto& n : last.nodes) {
-            addUnique(active_nodes, n);
-        }
-        for (const auto& s : last.stats) {
-            mergeStat(stats, s);
-        }
     }
 
-    std::vector<std::string> unmeasured;
-    const auto warnings = evaluateRateSpec(*spec, stats, active_nodes, known_nodes,
-                                           /*missing_as_zero=*/true, &unmeasured);
+    const auto result = checkLogs(*spec, logs, skip_last);
+    // Skipped logs go to stderr: stdout stays one WARN line per violation.
+    for (size_t i = 0; i < logs.size(); ++i) {
+        const auto& p = result.picks[i];
+        if (p.pick == eLogPick::kNoCompleteWindow) {
+            if (p.partial_marked) {
+                std::fprintf(stderr,
+                             "pulse-check: note: '%s' has no complete window (all %zu "
+                             "partial, the process lived under two windows), not judged\n",
+                             log_paths[i], logs[i].size());
+            } else {
+                std::fprintf(stderr,
+                             "pulse-check: note: '%s' has %zu window, --skip-last needs >=2, "
+                             "not judged\n",
+                             log_paths[i], logs[i].size());
+            }
+        } else if (p.pick == eLogPick::kStale) {
+            std::fprintf(stderr,
+                         "pulse-check: note: '%s' window ended %.1f s before the newest "
+                         "log's (exited early?), not current state, not judged\n",
+                         log_paths[i], p.behind_s);
+        }
+    }
+    if (result.judged == 0) {
+        std::fprintf(stderr, "pulse-check: no log has a window to judge\n");
+        return 2;
+    }
+
     // A gap rule the logs cannot answer is bad input, not a verdict: exit 0 would claim it was
     // checked and healthy, exit 1 would send someone chasing a stall that was never measured.
     // Print every violation we DID measure first. An unmeasurable gap rule on one topic says
     // nothing about a measured failure on another, and swallowing those would report a broken
     // stack as "bad input", someone fixes the env var, reruns, and only then finds the fault.
-    for (const auto& w : warnings) {
+    for (const auto& w : result.warnings) {
         std::printf("%s\n", w.c_str());
     }
-    if (!unmeasured.empty()) {
-        for (const auto& t : unmeasured) {
+    if (!result.unmeasured_gaps.empty()) {
+        for (const auto& t : result.unmeasured_gaps) {
             std::fprintf(stderr,
                          "pulse-check: spec sets max_gap_ms for '%s' but the logs carry no "
                          "JITTER line for it, was the probe run with "
@@ -216,5 +189,5 @@ int main(int argc, char** argv) {
         }
         return 2;  // the verdict is incomplete either way, so bad-input dominates
     }
-    return warnings.empty() ? 0 : 1;
+    return result.warnings.empty() ? 0 : 1;
 }

@@ -84,7 +84,19 @@ ros2 run ros2_pulse pulse-check --spec expected.yaml --skip-last /tmp/topic_freq
 |---|---|
 | `0` | Every rule holds. |
 | `1` | Violations, printed one per line. |
-| `2` | Bad input: no probe windows, an unreadable spec, or a `max_gap_ms` rule with no gap data to check it against. |
+| `2` | Bad input: a log with no probe windows, an unreadable spec, no log with a window to judge, or a `max_gap_ms` rule with no gap data to check it against. |
 
 Offline, `pulse-check` sees every log at once, so a spec topic that appears in no log is reported
 at 0 Hz. Receive rates add up across logs.
+
+Each log (one per process) is judged on one window:
+
+- jsonl logs mark the attach and exit windows `"partial": true`, so they are judged on their
+  last complete window, with or without `--skip-last`.
+- Text logs carry no marker: the last window, or the second-to-last with `--skip-last`.
+- A log with no window to judge (only partial windows, or a single window under
+  `--skip-last`) belongs to a process that lived under about two windows. It is noted on
+  stderr and skipped; the run fails only if no log at all can be judged.
+- A log whose window ended more than two windows plus 5 s before the newest one belongs to a
+  process that exited early. It is noted on stderr and not judged, so its old rates cannot pass
+  a `min_hz` rule and its spec nodes are reported missing.
