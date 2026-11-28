@@ -66,7 +66,7 @@ Rules a consumer can rely on:
   digits in JavaScript or `jq`.
 - **`topics`, `endpoints` (since 0.7.0), `nodes` and `warns` are always present**, empty when there is
   nothing to report.
-- **`domain_id`** is the process's DDS domain: the one its rcl context joined, so an
+- **`domain_id`** (since 0.9.0) is the process's DDS domain: the one its rcl context joined, so an
   init-options override wins over `ROS_DOMAIN_ID`. Absent when unknown: an older probe, or a
   process whose contexts are in different domains (a domain bridge). Same value as the text
   header's `domain_id=`.
