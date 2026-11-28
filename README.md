@@ -560,7 +560,8 @@ sub-period sliver whose rate is a one-sample estimate) are skipped, so a healthy
 never raises an alert. Their rates are still logged.
 
 `pulse-check` turns any log, or a set of per-process logs, into an exit code for watchdogs,
-systemd or CI. It re-derives the verdict from the raw rates of the last window and needs no ROS:
+systemd or CI. It re-derives the verdict from the raw rates of each log's current window and
+needs no ROS:
 
 ```bash
 # live watchdog: the last window IS the current state
@@ -569,17 +570,35 @@ pulse-check --spec /etc/pulse/expected.yaml /tmp/pulse.*.log && echo healthy
 # post-run CI gate: the stack has exited, so skip its atexit window
 pulse-check --spec /etc/pulse/expected.yaml --skip-last /tmp/pulse.*.log
 
-# exit 0: pass   1: violations (printed)   2: bad input
+# exit 0: pass   1: violations (printed)   2: bad input, or no log has a window to judge
 # a max_gap_ms rule whose logs carry no JITTER line is exit 2, not a pass: the check could not
 # be performed, and reporting that as healthy would be wrong. Measured violations still print.
 # offline it owns the whole picture: a spec topic in NO log is reported at 0 Hz
 ```
 
-Use `--skip-last` on logs from a stack that has already stopped: the probe's final window is the
-atexit flush, a sub-period sliver whose rate is a one-sample estimate, so gating on it can go red
-on a healthy shutdown. It needs at least 2 windows per log (3 to also clear the ramp-up window).
-Receive rates sum across logs, so `max_hz` belongs on `side: pub`: K subscriber processes on one
-topic legitimately report K times the publish rate.
+Which window of a log is judged:
+
+- **jsonl logs** mark the attach window and the exit window `"partial":true` (since 0.7.0).
+  They are judged on their last complete window, with or without `--skip-last`, so the exit
+  sliver is never judged and the last window of a process killed without one is.
+- **Text logs** (and jsonl from older probes) carry no marker and are judged by position: the
+  last window, or with `--skip-last` the second-to-last. Use `--skip-last` on logs from a stack
+  that has already stopped: the probe's final window is the atexit flush, a sub-period sliver
+  whose rate is a one-sample estimate, so gating on it can go red on a healthy shutdown.
+- **A log with nothing to judge** (only partial windows, or one window under `--skip-last`: a
+  process that lived under about two windows) is noted on stderr and skipped. Short-lived
+  helpers in a launch no longer fail the run. Its nodes still count as known, so a spec node
+  that only lived there is reported missing.
+- **A log whose window ended long before the newest one** (more than two windows plus 5 s
+  earlier: a process that exited or crashed early) is noted on stderr and not judged either.
+  Its old rates are not the current state, so they cannot satisfy a `min_hz` rule: a topic
+  only it published is judged at 0 Hz, and its spec nodes are reported missing. Timestamps are
+  wall clock, so logs from several hosts need synchronized clocks.
+
+Exit 2 for "nothing to judge" happens only when no log has a judgeable window; a file with no
+probe window at all is still bad input. Notes go to stderr, so stdout stays one WARN line per
+violation. Receive rates sum across logs, so `max_hz` belongs on `side: pub`: K subscriber
+processes on one topic legitimately report K times the publish rate.
 
 ## Benchmarks
 
