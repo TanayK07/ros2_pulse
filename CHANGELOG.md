@@ -5,6 +5,10 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-28
+
+pulse-top 0.8.0: every window names the process's DDS domain, and pulse-export labels its series with it. This is also the first release since 0.7.0 to reach the ROS apt repositories, so it carries the 0.8.0 changes below (pulse-export on port 10061, alerting rules) to apt users.
+
 ### Added
 - **Every window names the process's DDS domain.** The text header ends with `domain_id=<n>`
   and jsonl records carry `"domain_id":<n>`, so a consumer can keep two stacks on one host in
