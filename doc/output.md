@@ -107,7 +107,8 @@ on its own. In a component container each node reports its own endpoints.
 - **Publishes** are counted at `rcl_publish`, plus rclcpp's intra-process publish on Iron and
   newer.
 - **Receives** are counted at rclcpp's callback start (both transports), or at a successful
-  `rmw_take` for rclpy and other rcl clients.
+  `rmw_take` for rclpy and other rcl clients, or at a successful `rcl_take_serialized_message`
+  where neither fires (Humble's `GenericSubscription`, used by `ros2 bag record`).
 - **Rates** divide by the measured window length, not the configured one.
 - **Message age** is taken at `rmw_take`: local wall clock minus the DDS source timestamp.
   Since 0.7.0.

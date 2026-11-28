@@ -106,7 +106,7 @@ TEST(TakeReceive, FirstTakeProvesEndpointForStallVisibility) {
 
 // Dedupe: an rclcpp subscription's inter-process message fires BOTH rmw_take and
 // callback_start(intra=false). callback_start stays the rclcpp source of truth (it also sees the
-// serialized and loaned takes that emit no rmw_take on Humble), so the take must not count.
+// typed serialized and loaned takes that emit no rmw_take on Humble), so the take must not count.
 TEST(TakeReceive, RclcppSubscriptionIsNotDoubleCounted) {
     TopicRegistry reg;
     initRclcppSub(reg, 0x20, 0x21, 0x22, 0x23, "/chatter");

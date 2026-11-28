@@ -112,7 +112,8 @@ tool meets all five. Rundown:
   rclcpp-only, so the probe counts a Python subscriber's successful takes at the `rmw_take`
   tracepoint instead (rmw handle mapped to the topic through `rcl_subscription_init`). Caveats: it
   needs an rmw that emits `rmw_take` (Cyclone DDS and Fast DDS on every distro, Connext from
-  Jazzy), and on Humble serialized and loaned takes emit nothing.
+  Jazzy), and on Humble loaned takes emit nothing. Serialized takes (`raw=True`) emit nothing
+  on Humble either; the probe counts those by wrapping `rcl_take_serialized_message`.
 
 ### eBPF / uprobe (bpftrace on the tracetools functions)
 - **What.** Attach uprobes to `ros_trace_rcl_publish` / `ros_trace_callback_start` and aggregate in

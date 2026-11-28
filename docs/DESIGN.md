@@ -51,6 +51,9 @@ Hooked functions:
   `callback_start` already counts it.
 - Loaned messages: `rcl_publish_loaned_message` and `rcl_take_loaned_message`, real rcl
   functions rather than tracepoints, see below.
+- Serialized takes: `rcl_take_serialized_message`, also a real rcl function, counted only where
+  neither `callback_start` nor `rmw_take` sees the delivery (Humble's `GenericSubscription`,
+  a Humble rclpy `raw=True` subscription), see below.
 - Teardown: `rcl_publisher_fini`, `rcl_subscription_fini`, `rcl_node_fini`, also real rcl
   functions (there is no destroy tracepoint), see "Teardown" under Core.
 
@@ -63,13 +66,16 @@ Correlating it with `rmw_take` through a thread-local would work (rcl calls
 adds a second interposer per message and still gets every fact from `rmw_take`. So the probe counts
 at `rmw_take` directly. The cost: the hook depends on the rmw emitting it. On Humble,
 rmw_cyclonedds_cpp and rmw_fastrtps_cpp emit it for typed takes only (serialized and loaned takes
-emit nothing); rmw_connextdds emits it only from Jazzy.
+emit nothing, the serialized ones are counted by a wrapper, see "Serialized takes" below);
+rmw_connextdds emits it only from Jazzy.
 
 ### Receive dedupe: one source per subscription
 
 An rclcpp inter-process delivery fires both `rmw_take` and `callback_start(intra=false)`. The probe
-keeps `callback_start` as the rclcpp source, because it also sees the serialized and loaned
-deliveries that emit no `rmw_take` on Humble, and the intra-process ones that never touch rmw. It
+keeps `callback_start` as the rclcpp source, because it also sees the loaned deliveries and the
+typed serialized ones that emit no `rmw_take` on Humble, and the intra-process ones that never
+touch rmw. (Humble's `GenericSubscription` is the exception: it fires neither, see "Serialized
+takes" below.) It
 also avoids a subtle overcount: with intra-process on and an external subscriber, rclcpp's
 subscription takes the DDS copy of its own publish and drops it, so `rmw_take` fires for a message
 whose callback ran via intra-process. Ownership is decided per subscription, not per topic, so an
@@ -197,6 +203,60 @@ but its librcl is not in the global scope, so the wrapper falls back to
 would turn a working loaned publish into an error. If neither lookup finds the function, the
 wrapper warns once on stderr and returns `RCL_RET_ERROR` instead of crashing. A future distro
 that changes either signature needs a probe release.
+
+## Serialized takes: wrapping rcl_take_serialized_message
+
+A subscription whose `is_serialized()` is true (rclcpp's `GenericSubscription`, a typed
+`Subscription<T>` with a `SerializedMessage` callback) is taken through
+`SubscriptionBase::take_serialized`, which calls `rcl_take_serialized_message` from
+`librclcpp.so` through its PLT; rclpy calls it for a `raw=True` subscription. What fires, read
+from the `humble`, `jazzy`, `kilted` and `rolling` branches of rclcpp, rmw_fastrtps and
+rmw_cyclonedds:
+
+| distro | `GenericSubscription` init tracepoints | its callback | `rmw_take` in a serialized take |
+|---|---|---|---|
+| Humble | none (ctor fires neither `rclcpp_subscription_init` nor `callback_added`) | called directly, no `callback_start` | not emitted (Fast DDS, Cyclone DDS) |
+| Jazzy, Kilted, Rolling | both | `AnySubscriptionCallback::dispatch`, fires `callback_start` | emitted (Fast DDS, Cyclone DDS) |
+
+A typed `Subscription<T>` with a serialized callback fires `rclcpp_subscription_init`,
+`callback_added` and `callback_start` on every distro. So before the wrapper, on Humble a
+`GenericSubscription` (every `ros2 bag record`, and every tool built on
+`create_generic_subscription`) and an rclpy raw subscription were counted by nothing; on Jazzy+
+everything was already counted once.
+
+**Counting rule.** A successful (`RCL_RET_OK`) serialized take is added to the subscription's
+`recv_inter` only when both hold:
+- the subscription is not rclcpp-owned. Ownership is the per-subscription flag
+  `rclcpp_subscription_init` already sets for the receive dedupe above; an owned subscription is
+  counted at `callback_start`. Humble's `GenericSubscription` never fires that tracepoint, so it
+  stays unowned, which is exactly the case nothing else counts.
+- the rmw did not fire `rmw_take` inside the call. If it did (Jazzy+), `onTake` already counted
+  an unowned subscription. Like the loaned publish, this is learned from the first successful
+  serialized take in the process (a thread-local latch the `rmw_take` interposer marks while a
+  learning call is open, gated by a global count of learning calls) and cached, since a process
+  has one rmw. No distro or version sniffing: an rmw on any distro that emits `rmw_take` there
+  is handled the same way, one that does not is counted by the wrapper.
+
+Deciding by distro or tracetools version instead was rejected: the `rmw_take` behaviour belongs to
+the rmw, not to tracetools (Fast DDS and Cyclone DDS added it to the serialized take in Jazzy,
+other rmws need not follow the same schedule), and a Humble rmw backport of the tracepoint would
+silently double count. Deciding by per-subscription state alone (count until a
+`callback_start` or `rmw_take` is seen for that subscription) was rejected too: the first
+delivery would always be counted twice, and it adds a check to the `callback_start` path.
+
+**Cost.** Every `rmw_take` now also does one relaxed load of a global that is nonzero only while
+the first serialized take(s) of a process run. Once learned, a serialized take on Jazzy+ is the
+forwarded call plus one relaxed load; on Humble it is that plus the registry's thread-local
+cached lookup (keyed by the rcl handle and the subscription epoch, so a later ownership mark or a
+recycled handle is honoured) and one relaxed increment. No message age is sampled for these
+receives (the age comes from `rmw_take`, which is exactly what does not fire); the inter-arrival
+gap is tracked like any other receive.
+
+**ABI.** `rcl_take_serialized_message(const rcl_subscription_t*, rcl_serialized_message_t*,
+rmw_message_info_t*, rmw_subscription_allocation_t*)` is identical Humble to Rolling. Same rules
+as the loaned wrappers: opaque pointers, every argument forwarded verbatim, nothing
+dereferenced, the `RTLD_NEXT` then `RTLD_NOLOAD` lookup, warn once and return `RCL_RET_ERROR` if
+the real function cannot be found, exported by exact name.
 
 ## Core (`core/`, no ROS dependency)
 

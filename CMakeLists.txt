@@ -82,9 +82,9 @@ else()
   )
   target_link_libraries(${PROJECT_NAME} PRIVATE ${PROJECT_NAME}_core ${CMAKE_DL_LIBS})
   # Preloaded into every process on the robot: export ONLY the ros_trace_* interposer contract
-  # plus the rcl loaned-message and fini wrappers (explicit visibility("default") in interposers.cpp,
-  # named in exports.map), nothing else may leak into the host's
-  # dynamic symbol namespace (KNOWN_ISSUES #14; pinned by test/integration/test_symbols.py).
+  # plus the rcl loaned-message, serialized-take and fini wrappers (explicit
+  # visibility("default") in interposers.cpp, named in exports.map), nothing else may leak into
+  # the host's dynamic symbol namespace (KNOWN_ISSUES #14; pinned by test/integration/test_symbols.py).
   # The core objects are linked in statically, so they get the same treatment.
   target_compile_options(${PROJECT_NAME} PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)
   target_compile_options(${PROJECT_NAME}_core PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)
@@ -174,6 +174,11 @@ else()
       # publisher-less rclpy subscription reports nothing.
       ament_add_pytest_test(integration_rclpy_receive test/integration/test_rclpy_receive.py
         TIMEOUT 120)
+      # Serialized takes (rcl_take_serialized_message wrapper): create_generic_subscription,
+      # a typed serialized subscription, an rclpy raw subscription and `ros2 bag record` each
+      # read the talker's rate on every distro, never missing (Humble) and never doubled.
+      ament_add_pytest_test(integration_serialized_take test/integration/test_serialized_take.py
+        TIMEOUT 180)
       # Output rotation: ROS_TOPIC_STATS_MAX_BYTES bounds the file (KNOWN_ISSUES #11).
       ament_add_pytest_test(integration_rotation test/integration/test_rotation.py
         TIMEOUT 120)

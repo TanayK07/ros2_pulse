@@ -41,11 +41,16 @@ plus an intra-process node, every rate checked at 50 Hz.
   services, with no topic traffic, reads as quiet.
 - **rclpy and other non-rclcpp clients** are counted at `rcl_publish` and at the rmw's
   `rmw_take` tracepoint. Cyclone DDS and Fast DDS emit it on every distro, Connext from Jazzy.
-  On Humble, serialized and loaned takes (rosbag2 recording, for one) emit none, so those
-  receives are not counted.
-- **Loan counting wraps two rcl functions by name**, not a tracepoint. Their signatures are the
-  same from Humble to Rolling today, but rcl does not promise that across distros the way
-  tracetools does.
+  On Humble a loaned take emits none, so it is not counted for those clients.
+- **Serialized takes are counted by wrapping `rcl_take_serialized_message`** by name, where no
+  tracepoint counts them. On Humble that is rclcpp's `GenericSubscription` (`ros2 bag record`,
+  `create_generic_subscription`) and rclpy `raw=True` subscriptions: no `callback_start`, and no
+  `rmw_take` inside a serialized take, so 0.9.1 and earlier did not count them at all. On
+  Jazzy and newer `callback_start` (rclcpp) or `rmw_take` (rclpy) already counts them and the
+  wrapper adds nothing, so each delivery is counted once. These receives carry no message age.
+- **Loan and serialized-take counting wrap rcl functions by name**, not a tracepoint. Their
+  signatures are the same from Humble to Rolling today, but rcl does not promise that across
+  distros the way tracetools does.
 - **A frozen process writes nothing.** Its flush thread is frozen too. pulse-top and
   pulse-export show the growing window age; the probe reports the full gap once it resumes.
 - **Files only.** The probe itself never talks to the network. Use pulse_bridge or pulse-export

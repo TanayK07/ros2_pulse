@@ -25,6 +25,9 @@ event.
   about 158 ns for one LTTng-UST tracepoint.
 - **Loaned messages** are the one case a tracepoint cannot tell apart from a copy, so the probe
   also wraps `rcl_publish_loaned_message` and `rcl_take_loaned_message`.
+- **Serialized takes** reach no tracepoint on Humble when rclcpp's `GenericSubscription`
+  (`ros2 bag record`) or an rclpy `raw=True` subscription takes them, so the probe also wraps
+  `rcl_take_serialized_message` and counts there only when no tracepoint did.
 - **Destroyed endpoints** have no tracepoint either; `rcl_publisher_fini`,
   `rcl_subscription_fini` and `rcl_node_fini` are wrapped so a removed subscription does not
   linger as a stalled one. Since 0.7.0.

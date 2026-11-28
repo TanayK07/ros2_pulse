@@ -907,6 +907,53 @@ void TopicRegistry::onTake(const void* rmw_sub_handle, bool taken,
     }
 }
 
+auto TopicRegistry::resolveSerializedTake(const void* sub_handle) const -> sEndpointCounter* {
+    auto c = m_subhandle_to_counter.find(sub_handle);
+    if (c == m_subhandle_to_counter.end()) {
+        return kTakeUnknownHandle;
+    }
+    auto own = m_subhandle_rclcpp.find(sub_handle);
+    if (own != m_subhandle_rclcpp.end() && own->second) {
+        return kTakeOwnedByRclcpp;  // callback_start counts it
+    }
+    return c->second;
+}
+
+void TopicRegistry::onSerializedTake(const void* sub_handle) {
+    if (sub_handle == nullptr) {
+        return;
+    }
+    // Same shape as onTake, keyed by the rcl handle under its own kind. The epoch is in the tag
+    // because the verdict depends on ownership, which rclcpp_subscription_init can set after
+    // rcl_subscription_init (and a recycled handle resets); both bump the epoch.
+    const uint64_t tag = epochTag(kTlsSerialized);
+    sTlsSlot& slot = tlsSlotFor(sub_handle);
+    sEndpointCounter* ctr = nullptr;
+    if (slot.id == tag && slot.key == sub_handle) {
+        ctr = slot.ctr;
+    } else {
+        bool prove_endpoint = false;
+        {
+            std::shared_lock<std::shared_mutex> lock(m_mu);
+            m_shared_lock_lookups.fetch_add(1, std::memory_order_relaxed);
+            ctr = resolveSerializedTake(sub_handle);
+            prove_endpoint =
+                ctr != kTakeUnknownHandle && ctr != kTakeOwnedByRclcpp && !ctr->seen;
+        }
+        if (prove_endpoint) {
+            // First delivery: a later stall reads RECV 0.0 (KNOWN_ISSUES #12). Cold, once per
+            // subscription.
+            std::unique_lock<std::shared_mutex> lock(m_mu);
+            markSeen(ctr);
+        }
+        slot = {tag, sub_handle, ctr};
+    }
+    if (ctr == kTakeUnknownHandle || ctr == kTakeOwnedByRclcpp) {
+        return;
+    }
+    countArrival(ctr, /*is_intra_process=*/false, m_gap_tracking.load(std::memory_order_relaxed));
+}
+
 auto TopicRegistry::snapshot(double window_s, bool fold_open_gap)
     -> std::vector<sTopicStat> {
     return snapshotWindow(window_s, fold_open_gap).topics;

@@ -18,6 +18,11 @@
 //                depends on the environment: Fast DDS with data sharing on (XML profile) does,
 //                anything else falls back to rclcpp's local allocation and plain rcl_publish.
 //                                                                -> loaned counting
+//   generic_listener : subscribes /chatter through create_generic_subscription, the
+//                serialized path rosbag2 records with             -> serialized-take receive
+//   serialized_listener : a typed Subscription<std_msgs/String> whose callback takes the
+//                SerializedMessage, so rclcpp takes it serialized but still fires
+//                callback_start                                   -> serialized, not doubled
 //   intra      : single process, intra-process comms ON, self pub+sub on /intra_topic at 50 Hz
 //                                                                -> intra-process receive
 //   churn      : one process publishes AND subscribes /churn at 50 Hz, destroys both endpoints
@@ -178,6 +183,40 @@ private:
     size_t m_got = 0;
 };
 
+// rclcpp::GenericSubscription, as rosbag2's recorder and most monitoring tools use. On Humble
+// it fires no rclcpp init tracepoint and no callback_start, so its receives reach the probe only
+// through the rcl_take_serialized_message wrapper. The const-SharedPtr callback converts to
+// Humble's std::function<void(std::shared_ptr<SerializedMessage>)> and is a plain const-SharedPtr
+// callback on Jazzy+.
+class GenericListener : public rclcpp::Node {
+public:
+    explicit GenericListener(const rclcpp::NodeOptions& o) : Node("poc_generic_listener", o) {
+        m_sub = create_generic_subscription(
+            "chatter", "std_msgs/msg/String", qos(),
+            [this](std::shared_ptr<const rclcpp::SerializedMessage>) { ++m_got; });
+    }
+
+private:
+    rclcpp::GenericSubscription::SharedPtr m_sub;
+    size_t m_got = 0;
+};
+
+// A typed subscription taken serialized: rclcpp_subscription_init and callback_start fire on
+// every distro, so the serialized-take wrapper must not add a second count.
+class SerializedListener : public rclcpp::Node {
+public:
+    explicit SerializedListener(const rclcpp::NodeOptions& o)
+        : Node("poc_serialized_listener", o) {
+        m_sub = create_subscription<std_msgs::msg::String>(
+            "chatter", qos(),
+            [this](std::shared_ptr<const rclcpp::SerializedMessage>) { ++m_got; });
+    }
+
+private:
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr m_sub;
+    size_t m_got = 0;
+};
+
 // Like Listener, but the callback sleeps, so under the single-threaded spin callbacks run at
 // most 1000/<ms> per second against the 50 Hz talker. With KeepLast(10) RELIABLE the reader
 // history overflows and the DDS reader drops the oldest samples: the probe's recv rate reads
@@ -299,6 +338,10 @@ int main(int argc, char** argv) {
         node = std::make_shared<StallTalker>(plain, stall_ms, stall_at_s);
     } else if (mode == "listener") {
         node = std::make_shared<Listener>(plain);
+    } else if (mode == "generic_listener") {
+        node = std::make_shared<GenericListener>(plain);
+    } else if (mode == "serialized_listener") {
+        node = std::make_shared<SerializedListener>(plain);
     } else if (mode == "slow_listener") {
         const int sleep_ms = argc > 2 ? std::atoi(argv[2]) : 100;
         node = std::make_shared<SlowListener>(plain, sleep_ms);
