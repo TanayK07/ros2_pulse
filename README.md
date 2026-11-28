@@ -116,15 +116,15 @@ The pure C++ core (`core/`) has no ROS dependency and is unit tested on its own;
 
 ### apt
 
-Binary packages are built for Humble, Jazzy and Kilted:
+Binary packages are built for Humble, Jazzy, Kilted and Lyrical:
 
 ```bash
 sudo apt update && sudo apt install ros-$ROS_DISTRO-ros2-pulse
 ```
 
-Jazzy is in the main ROS 2 apt repository (synced 2026-09-11), so that line is all it needs.
-Humble and Kilted are in `ros2-testing` and reach the main repository at their next sync; to
-install them before that, add the testing repository first:
+Humble, Jazzy and Kilted are in the main ROS 2 apt repository, so that line is all they need.
+A new release (and Lyrical until its first sync) sits in `ros2-testing` for a few weeks before
+the distro's next sync; to get it before that, add the testing repository first:
 
 ```bash
 echo "deb [signed-by=/usr/share/keyrings/ros2-archive-keyring.gpg] http://packages.ros.org/ros2-testing/ubuntu $(. /etc/os-release && echo $UBUNTU_CODENAME) main" \

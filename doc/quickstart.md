@@ -9,8 +9,9 @@ sudo apt update
 sudo apt install ros-$ROS_DISTRO-ros2-pulse
 ```
 
-Packages are built for Humble, Jazzy and Kilted. If apt cannot find the package yet, it is
-still in the `ros2-testing` repository for your distro; add it and retry:
+Packages are built for Humble, Jazzy, Kilted and Lyrical. If apt cannot find the package (or
+the newest version) yet, it is still in the `ros2-testing` repository for your distro; add it
+and retry:
 
 ```bash
 echo "deb [signed-by=/usr/share/keyrings/ros2-archive-keyring.gpg] http://packages.ros.org/ros2-testing/ubuntu $(. /etc/os-release && echo $UBUNTU_CODENAME) main" \
