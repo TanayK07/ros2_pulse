@@ -5,6 +5,12 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+### Changed
+- **Lyrical is CI-tested.** It builds and runs the full test suite on the stock `ros:lyrical`
+  image as a blocking lane, like Humble, Jazzy and Kilted. The LTTng coexistence test now finds
+  lttng-ust in `libtracetools_provider.so`, where Lyrical and Rolling moved it, instead of
+  skipping there.
+
 ## [0.9.2] - 2026-11-29
 
 The probe counts serialized takes that no tracepoint sees: on Humble, `ros2 bag record`, `create_generic_subscription` and rclpy `raw=True` subscribers now show their receives. Jazzy and later already counted them and are unchanged. pulse-check, pulse_bridge and pulse-top are unchanged.

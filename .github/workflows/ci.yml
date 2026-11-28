@@ -10,14 +10,14 @@ jobs:
     # BLOCKING distro matrix: every supported distro builds the package and runs the full
     # colcon test suite (unit + the LD_PRELOAD integration tests incl. the symbol-surface
     # check) inside the official ros:<distro> container. Humble = still-supported LTS with
-    # LTTng-less tracetools; Jazzy = current LTS (EOL 2029); Kilted = latest release. Iron is
+    # LTTng-less tracetools; Jazzy = LTS (EOL 2029); Kilted = non-LTS; Lyrical = newest LTS. Iron is
     # EOL (Dec 2024) and deliberately absent.
     name: build + test (${{ matrix.ROS_DISTRO }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        ROS_DISTRO: [humble, jazzy, kilted]
+        ROS_DISTRO: [humble, jazzy, kilted, lyrical]
     steps:
       - uses: actions/checkout@v4
       # industrial_ci builds the package and runs colcon test inside the container, then fails

@@ -127,9 +127,9 @@ Binary packages are built for Humble, Jazzy, Kilted and Lyrical:
 sudo apt update && sudo apt install ros-$ROS_DISTRO-ros2-pulse
 ```
 
-Humble, Jazzy and Kilted are in the main ROS 2 apt repository, so that line is all they need.
-A new release (and Lyrical until its first sync) sits in `ros2-testing` for a few weeks before
-the distro's next sync; to get it before that, add the testing repository first:
+All four are in the main ROS 2 apt repository, so that line is all they need. A new release
+sits in `ros2-testing` for a few weeks before the distro's next sync; to get it before that,
+add the testing repository first:
 
 ```bash
 echo "deb [signed-by=/usr/share/keyrings/ros2-archive-keyring.gpg] http://packages.ros.org/ros2-testing/ubuntu $(. /etc/os-release && echo $UBUNTU_CODENAME) main" \
@@ -159,7 +159,7 @@ pipx install ros2-pulse-top
 
 Or `uv tool install ros2-pulse-top`. Containers and the system-pip route: [pulse-top install](tools/pulse-top/#install).
 
-Requires ROS 2 Humble, Jazzy or Kilted (all three are CI-tested on stock `ros:<distro>` images,
+Requires ROS 2 Humble, Jazzy, Kilted or Lyrical (all CI-tested on stock `ros:<distro>` images,
 see [Compatibility](#compatibility)) and a `libtracetools.so` with instrumentation compiled in,
 which is the default on stock and Isaac binaries. Verify with:
 
