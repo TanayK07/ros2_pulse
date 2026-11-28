@@ -5,6 +5,20 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+- **Every window names the process's DDS domain.** The text header ends with `domain_id=<n>`
+  and jsonl records carry `"domain_id":<n>`, so a consumer can keep two stacks on one host in
+  different domains apart (a `/scan` in domain 0 is not the `/scan` in domain 7). The probe
+  hooks the `rcl_init` tracepoint and reads each context's domain with
+  `rcl_context_get_domain_id()`, which is the domain rmw joined, so an init-options override
+  (`rclcpp::InitOptions::set_domain_id()`, `rclpy.init(domain_id=...)`) wins over
+  `ROS_DOMAIN_ID`. Before the first `rcl_init`, or if the rcl call cannot be resolved, it falls
+  back to `ROS_DOMAIN_ID` (unset or empty is 0; anything but a plain decimal integer gives no
+  field). A process whose contexts are in different domains, such as a domain bridge, carries
+  no `domain_id`. The field is additive: the header field follows `window_s`, so every
+  in-tree reader (pulse-check, pulse_bridge, pulse-top, older pulse-export) and a
+  `sscanf("# ts_ns=%lld window_s=%lf")` keep reading it, and a jsonl reader skips the new key.
+
 ## [0.8.0] - 2026-11-02
 
 pulse-top 0.7.0: pulse-export moves to port 10061, ships Prometheus alerting rules, and stops exporting leftover logs and duplicate warn series. Also carries pulse-top 0.6.1's lower Textual floor. The probe and pulse_bridge are unchanged.

@@ -41,6 +41,7 @@
 #include <cstring>
 #include <string>
 
+#include "ros2_pulse/core/domain_id.hpp"
 #include "ros2_pulse/core/env_config.hpp"
 #include "ros2_pulse/core/loan.hpp"
 #include "ros2_pulse/core/rate_spec.hpp"
@@ -52,6 +53,8 @@
 namespace {
 
 using ros2_pulse::core::defaultOutputPath;
+using ros2_pulse::core::ProcessDomain;
+using ros2_pulse::core::parseRosDomainIdEnv;
 using ros2_pulse::core::eStatsFormat;
 using ros2_pulse::core::isTestedTracetoolsMajor;
 using ros2_pulse::core::evaluateRateSpecWarnings;
@@ -169,6 +172,26 @@ auto detectTracetoolsVersion() -> std::string {
     return *version;
 }
 
+// Resolve a real rcl function. RTLD_NEXT searches only the GLOBAL scope after the probe, so
+// it misses a librcl loaded RTLD_LOCAL: a plugin that links rcl, dlopen()ed by a host that does
+// not. That plugin's PLT still binds to the preloaded wrapper (the global scope is searched
+// first), so without this fallback the wrapper could not forward and would break a loaned
+// publish that works without the probe. dlopen(RTLD_NOLOAD) finds the already-loaded librcl by
+// soname wherever it was loaded; a handle lookup searches librcl's own scope, never the probe.
+// Used by the rcl wrappers below and by the rcl_init hook (rcl_context_get_domain_id).
+auto realRclSym(const char* name) -> void* {
+    if (void* p = dlsym(RTLD_NEXT, name)) {
+        return p;
+    }
+    void* h = dlopen("librcl.so", RTLD_LAZY | RTLD_NOLOAD);
+    if (h == nullptr) {
+        return nullptr;
+    }
+    void* p = dlsym(h, name);
+    dlclose(h);  // drops only the reference NOLOAD took; the caller's own dependency keeps it
+    return p;
+}
+
 /// Process-wide probe runtime: the registry, the flush timer and output config.
 class ProbeRuntime {
 public:
@@ -186,6 +209,24 @@ public:
     }
 
     auto registry() -> TopicRegistry& { return m_registry; }
+
+    // The rcl_init tracepoint: one call per rcl context, after rmw_init, so the context is valid
+    // and its domain is the one rmw joined, every override (ROS_DOMAIN_ID, init options) applied.
+    // Graph-rate, never on the per-message path. rcl_context_get_domain_id(rcl_context_t*,
+    // size_t*) is identical humble..rolling; only the opaque pointer and the int32_t rcl_ret_t
+    // cross. It fails only for an invalid context, which rcl never traces; if it is unresolvable
+    // or fails anyway, the context is counted in the ROS_DOMAIN_ID domain rcl_init would have used.
+    void onContextInit(const void* context) {
+        using Fn = int32_t (*)(const void*, std::size_t*);
+        static auto fn = reinterpret_cast<Fn>(realRclSym("rcl_context_get_domain_id"));
+        std::size_t id = 0;
+        if (fn != nullptr && context != nullptr &&
+            fn(context, &id) == ros2_pulse::core::kRclRetOk) {
+            m_domain.observe(id);
+        } else if (m_env_domain.has_value()) {
+            m_domain.observe(*m_env_domain);
+        }
+    }
 
     void ensureStarted() {
         bool expected = false;
@@ -336,6 +377,8 @@ private:
           // byte-identical for every existing parser (jsonl carries the split unconditionally,
           // as an additive key).
           m_endpoints_text(envFlag("ROS_TOPIC_STATS_ENDPOINTS")),
+          // Fallback domain, used only until an rcl_init is seen (see onContextInit).
+          m_env_domain(parseRosDomainIdEnv(std::getenv("ROS_DOMAIN_ID"))),
           m_spec(loadRateSpec()) {
         // Output format (ROADMAP R6). Parsed in the ctor BODY so the unknown-value warning can
         // show the offending text. The ctor runs exactly once (tracepoint-reached singleton),
@@ -418,6 +461,9 @@ private:
         if (m_spec.has_value() && window_index > 0 && !exiting) {
             warnings = evaluateRateSpecWarnings(*m_spec, stats, nodes, m_registry.knownNodes());
         }
+        // The process's DDS domain: what its rcl contexts joined, ROS_DOMAIN_ID before the first
+        // rcl_init, nothing at all once two contexts disagree.
+        const auto domain_id = m_domain.report(m_env_domain);
         std::string block;
         if (m_format == eStatsFormat::kJsonl) {
             // jsonl always carries the per-endpoint split: an additive key every reader skips.
@@ -425,7 +471,7 @@ private:
             // graph-monitor output) that would otherwise read their rates as the real ones.
             const bool partial = window_index == 0 || exiting;
             block = formatWindowJsonl(stats, nodes, static_cast<long long>(ns), window_s,
-                                      m_emit_idle, warnings, &snap.endpoints, partial);
+                                      m_emit_idle, warnings, &snap.endpoints, partial, domain_id);
         } else {
             std::vector<std::string> warn_lines;
             warn_lines.reserve(warnings.size());
@@ -434,7 +480,7 @@ private:
             }
             block = formatWindow(stats, nodes, static_cast<long long>(ns), window_s,
                                  m_emit_idle, warn_lines,
-                                 m_endpoints_text ? &snap.endpoints : nullptr);
+                                 m_endpoints_text ? &snap.endpoints : nullptr, domain_id);
         }
 
         rotateIfNeeded();
@@ -485,6 +531,10 @@ private:
     bool m_quiet;
     // ROS_TOPIC_STATS_ENDPOINTS=1: append EP lines (per publisher / subscription) to text windows.
     bool m_endpoints_text;
+    // ROS_DOMAIN_ID as rcl would read it with no override; nullopt when it is not a plain integer.
+    std::optional<std::size_t> m_env_domain;
+    // Domain of the process's rcl contexts (rcl_init hook). Read by flush() on the timer thread.
+    ProcessDomain m_domain;
     // Output format (R6): text (default, byte-identical to pre-R6) or jsonl. Set once in the
     // ctor; an unrecognized value warned about there and fell back to text.
     eStatsFormat m_format{eStatsFormat::kText};
@@ -515,6 +565,16 @@ auto realFn(const char* name) -> Fn {
 extern "C" {
 
 // ---- graph init (low frequency) ----
+
+// Once per rcl context, at the end of rcl_init. Records the context's DDS domain only: no
+// ensureStarted(), so a process that inits rcl but never creates a node starts no flush thread.
+// The signature (const void* context_handle) is the same humble..rolling; tracetools adds its
+// version field inside the real function.
+ROS2_PULSE_EXPORT void ros_trace_rcl_init(const void* context_handle) {
+    ProbeRuntime::instance().onContextInit(context_handle);
+    static auto fn = realFn<void (*)(const void*)>("ros_trace_rcl_init");
+    if (fn) fn(context_handle);
+}
 
 ROS2_PULSE_EXPORT void ros_trace_rcl_node_init(const void* node_handle, const void* rmw_handle, const char* name,
                              const char* ns) {
@@ -623,26 +683,6 @@ ROS2_PULSE_EXPORT void ros_trace_callback_start(const void* callback, bool is_in
 
 namespace {
 constexpr int32_t kRclRetError = 1;  // RCL_RET_ERROR (rcl/types.h)
-
-// Resolve the real rcl function. RTLD_NEXT searches only the GLOBAL scope after the probe, so
-// it misses a librcl loaded RTLD_LOCAL: a plugin that links rcl, dlopen()ed by a host that does
-// not. That plugin's PLT still binds to the preloaded wrapper (the global scope is searched
-// first), so without this fallback the wrapper could not forward and would break a loaned
-// publish that works without the probe. dlopen(RTLD_NOLOAD) finds the already-loaded librcl by
-// soname wherever it was loaded; a handle lookup searches librcl's own scope, never the probe.
-// (Not a template: this sits inside the extern "C" block.)
-auto realRclSym(const char* name) -> void* {
-    if (void* p = dlsym(RTLD_NEXT, name)) {
-        return p;
-    }
-    void* h = dlopen("librcl.so", RTLD_LAZY | RTLD_NOLOAD);
-    if (h == nullptr) {
-        return nullptr;
-    }
-    void* p = dlsym(h, name);
-    dlclose(h);  // drops only the reference NOLOAD took; the caller's own dependency keeps it
-    return p;
-}
 
 void warnUnresolved(const char* name) {
     static std::atomic<bool> warned{false};

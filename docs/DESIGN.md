@@ -38,7 +38,10 @@ per call would cost a symbol-table lookup per message).
 Hooked functions:
 - Graph (rare): `rcl_node_init`, `rcl_publisher_init`, `rcl_subscription_init`,
   `rclcpp_subscription_init`, `rclcpp_subscription_callback_added`, build the handle→endpoint
-  maps and attribute each endpoint to its node.
+  maps and attribute each endpoint to its node. `rcl_init` (once per context) reads the
+  context's DDS domain with `rcl_context_get_domain_id()`, the domain rmw joined after every
+  override, for the windows' `domain_id`; until one is seen, or if that call cannot be resolved,
+  `ROS_DOMAIN_ID` is used instead.
 - Publish (inter-process): `rcl_publish` → increment the publisher handle's own counter.
 - Receive, rclcpp (all transports): `callback_start` → resolve callback→subscription endpoint,
   increment inter/intra by the `is_intra_process` flag.

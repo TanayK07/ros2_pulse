@@ -2,6 +2,8 @@
 //
 // Test nodes for the ros2_pulse integration test. Modes:
 //   talker     : publishes std_msgs/String on /chatter at 50 Hz (separate process)
+//   domain_talker <id> : the talker, in the DDS domain set through rclcpp::InitOptions, which
+//                overrides ROS_DOMAIN_ID                         -> the probe's domain_id
 //   stall_pub <ms> <at_s> : same, but freezes the executor once mid-run for <ms> (ROADMAP R5)
 //   listener   : subscribes /chatter (separate process)          -> inter-process receive
 //   slow_listener <ms> : same, but the callback sleeps <ms>, so callbacks run under the publish
@@ -278,14 +280,18 @@ int main(int argc, char** argv) {
         return WIFEXITED(status) ? WEXITSTATUS(status) : 3;
     }
 
-    rclcpp::init(argc, argv);
+    rclcpp::InitOptions init_options;
+    if (mode == "domain_talker") {
+        init_options.set_domain_id(argc > 2 ? std::strtoul(argv[2], nullptr, 10) : 0);
+    }
+    rclcpp::init(argc, argv, init_options);
 
     rclcpp::NodeOptions plain;
     rclcpp::NodeOptions ipc;
     ipc.use_intra_process_comms(true);
 
     rclcpp::Node::SharedPtr node;
-    if (mode == "talker") {
+    if (mode == "talker" || mode == "domain_talker") {
         node = std::make_shared<Talker>(plain);
     } else if (mode == "stall_pub") {
         const int stall_ms = argc > 2 ? std::atoi(argv[2]) : 800;

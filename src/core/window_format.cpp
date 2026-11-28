@@ -30,7 +30,8 @@ auto sprintfStr(const char* fmt, T value) -> std::string {
 auto formatWindow(const std::vector<sTopicStat>& stats, const std::vector<std::string>& nodes,
                   long long ts_ns, double window_s, bool emit_idle,
                   const std::vector<std::string>& warnings,
-                  const std::vector<sEndpointStat>* endpoints) -> std::string {
+                  const std::vector<sEndpointStat>* endpoints,
+                  std::optional<std::size_t> domain_id) -> std::string {
     std::string out;
     // Reserve a rough upper bound so the common window is built without reallocating.
     out.reserve(64 + stats.size() * 96 + nodes.size() * 32 + warnings.size() * 64);
@@ -39,6 +40,12 @@ auto formatWindow(const std::vector<sTopicStat>& stats, const std::vector<std::s
     out += sprintfStr("%lld", ts_ns);
     out += " window_s=";
     out += sprintfStr("%.3f", window_s);
+    // The process's DDS domain, appended AFTER window_s: the in-tree readers sscanf or
+    // regex-match the header from its start, so a trailing key=value field is invisible to them.
+    if (domain_id.has_value()) {
+        out += " domain_id=";
+        out += std::to_string(*domain_id);
+    }
     out += '\n';
 
     for (const auto& s : stats) {
@@ -209,7 +216,8 @@ void appendJsonBound(std::string& out, double v) {
 auto formatWindowJsonl(const std::vector<sTopicStat>& stats, const std::vector<std::string>& nodes,
                        long long ts_ns, double window_s, bool emit_idle,
                        const std::vector<sRateWarning>& warnings,
-                       const std::vector<sEndpointStat>* endpoints, bool partial) -> std::string {
+                       const std::vector<sEndpointStat>* endpoints, bool partial,
+                       std::optional<std::size_t> domain_id) -> std::string {
     std::string out;
     // Rough upper bound (fields are wider than their text twins), same single-write goal.
     out.reserve(96 + stats.size() * 192 + nodes.size() * 40 + warnings.size() * 112);
@@ -224,6 +232,12 @@ auto formatWindowJsonl(const std::vector<sTopicStat>& stats, const std::vector<s
     // golden-byte testable and a text↔jsonl diff differs in structure only, never in value.
     out += "\",\"window_s\":";
     out += sprintfStr("%.3f", window_s);
+    // The process's DDS domain, a plain JSON number (domain ids are small integers). Absent, not
+    // null, when unknown, the same absence rule as every optional key; readers skip unknown keys.
+    if (domain_id.has_value()) {
+        out += ",\"domain_id\":";
+        out += std::to_string(*domain_id);
+    }
     // Attach / exit window (see the header): absent, not false, on a full one, so every
     // existing record stays byte-identical.
     if (partial) {
