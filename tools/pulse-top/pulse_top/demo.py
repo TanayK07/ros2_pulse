@@ -59,7 +59,7 @@ def _window(i: int) -> dict:
     if not loc_missing:
         nodes.append("/localization")
     return {"ts_ns": str(1782887150000000000 + i * 1_000_000_000), "window_s": 1.0,
-            "topics": topics, "nodes": nodes, "warns": warns}
+            "domain_id": 0, "topics": topics, "nodes": nodes, "warns": warns}
 
 
 def start_demo_writer(period_s: float = 1.0) -> str:

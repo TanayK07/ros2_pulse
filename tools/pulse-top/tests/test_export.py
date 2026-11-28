@@ -176,6 +176,63 @@ class TestPrometheus:
         assert 'ros2_pulse_topic_recv_lag_deficit_ratio{pid="5151",topic="/scan"} 0.4' in text
         assert 'ros2_pulse_warn_active{pid="5151",kind="recv_lag",topic="/scan"} 1' in text
 
+    def test_domain_id_labels_every_per_process_series(self):
+        clock = Clock()
+        ex = Exporter(poll_s=1.0, clock=clock)
+        line = json.loads(SUB_LINE)
+        line["domain_id"] = 7
+        ex.ingest(SUB_LOG, json.dumps(line))
+        ex.ingest(PUB_LOG, PUB_LINE)  # an older probe: no domain_id, no label
+        text = render_prometheus(ex.collect())
+        sub = [ln for ln in text.splitlines() if 'pid="5151"' in ln]
+        assert len(sub) >= 6 and all('{pid="5151",domain_id="7"' in ln for ln in sub), sub
+        assert ('ros2_pulse_topic_receive_rate_hertz{pid="5151",domain_id="7",topic="/scan",'
+                'path="inter"} 19.5') in text
+        assert 'ros2_pulse_process_window_seconds{pid="5151",domain_id="7"} 1' in text
+        assert 'ros2_pulse_warns_total{pid="5151",domain_id="7",kind="node_missing"} 1' in text
+        pub = [ln for ln in text.splitlines() if 'pid="4242"' in ln]
+        assert pub and not [ln for ln in pub if "domain_id" in ln], pub
+        # node_last_seen_age has no pid, so no domain either
+        assert not [ln for ln in text.splitlines()
+                    if ln.startswith("ros2_pulse_node_last_seen") and "domain_id" in ln]
+
+    def test_domain_id_from_a_text_log(self):
+        ex = Exporter(poll_s=1.0, clock=Clock())
+        for ln in ("# ts_ns=1782887153000000000 window_s=1.000 domain_id=3",
+                   "TOPIC /scan 20.000000", "NODE /lidar", ""):
+            ex.ingest(PUB_LOG, ln)
+        text = render_prometheus(ex.collect())
+        assert ('ros2_pulse_topic_publish_rate_hertz{pid="4242",domain_id="3",topic="/scan",'
+                'path="inter"} 20') in text
+        assert 'ros2_pulse_node_up{pid="4242",domain_id="3",node="/lidar"} 1' in text
+
+    def test_recv_lag_never_pairs_across_domains(self):
+        # A 20 Hz /scan in domain 1 and a 12 Hz /scan subscriber in domain 0 are two
+        # unrelated topics; in one domain the same pair is a 40% lag.
+        def run(pub_dom, sub_dom):
+            clock = Clock()
+            ex = Exporter(poll_s=1.0, clock=clock)
+            for i in range(3):
+                ts = TS0 + i * 1_000_000_000
+                p = json.loads(rec(ts, [{"topic": "/scan", "pub_inter_hz": 20.0,
+                                         "pub_intra_hz": 0.0}]))
+                s = json.loads(rec(ts + 100_000_000,
+                                   [{"topic": "/scan", "recv_inter_hz": 12.0,
+                                     "recv_intra_hz": 0.0, "recv_endpoint_seen": True}]))
+                p["domain_id"], s["domain_id"] = pub_dom, sub_dom
+                ex.ingest(PUB_LOG, json.dumps(p))
+                ex.ingest(SUB_LOG, json.dumps(s))
+                clock.t += 1.0
+            return render_prometheus(ex.collect())
+
+        other = run(1, 0)
+        assert "deficit_ratio{" not in other and 'kind="recv_lag"' not in other
+        same = run(0, 0)
+        assert ('ros2_pulse_topic_recv_lag_deficit_ratio{pid="5151",domain_id="0",'
+                'topic="/scan"} 0.4') in same
+        assert ('ros2_pulse_warn_active{pid="5151",domain_id="0",kind="recv_lag",'
+                'topic="/scan"} 1') in same
+
     # A spec with a pub and a recv rule on one topic: both sides of one process under min_hz,
     # and both gaps over max_gap_ms. The probe's warns carry no side, so each pair reads alike.
     BOTH_SIDES_JSONL = rec(TS0, [{"topic": "/scan", "pub_inter_hz": 5.0, "pub_intra_hz": 0.0,
@@ -315,6 +372,17 @@ class TestOtlp:
         assert win["sum"]["isMonotonic"] is True
         assert win["sum"]["aggregationTemporality"] == 2
         assert win["sum"]["dataPoints"][0]["startTimeUnixNano"] == str(TS0)
+
+    def test_domain_id_is_a_data_point_attribute(self):
+        ex = Exporter(poll_s=1.0, clock=Clock())
+        line = json.loads(PUB_LINE)
+        line["domain_id"] = 0
+        ex.ingest(PUB_LOG, json.dumps(line))
+        payload = otlp_payload(ex.collect(), time_ns=1, start_ns=0)
+        metrics = payload["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
+        pub = next(m for m in metrics if m["name"] == "ros2_pulse_topic_publish_rate_hertz")
+        attrs = pub["gauge"]["dataPoints"][0]["attributes"]
+        assert {"key": "domain_id", "value": {"stringValue": "0"}} in attrs
 
     def test_metric_with_no_samples_is_omitted(self):
         ex, _ = two_process_exporter()

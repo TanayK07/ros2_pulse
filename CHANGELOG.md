@@ -18,6 +18,12 @@ All notable changes to this project are documented here. Format follows
   no `domain_id`. The field is additive: the header field follows `window_s`, so every
   in-tree reader (pulse-check, pulse_bridge, pulse-top, older pulse-export) and a
   `sscanf("# ts_ns=%lld window_s=%lf")` keep reading it, and a jsonl reader skips the new key.
+- **pulse-export labels every per-process series with `domain_id`** (all series with a `pid`
+  label, from the probe's field), and pushes it as an OTLP attribute. Logs without the field
+  get no label, so their series are unchanged. `recv_lag` pairs a publisher and a subscriber
+  only within one domain. The Grafana example dashboard has a `domain` variable that filters
+  its panels, and the alert-rule tests cover a series set with the label. pulse-top's own
+  view does not split by domain yet.
 
 ## [0.8.0] - 2026-11-02
 

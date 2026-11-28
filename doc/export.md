@@ -44,8 +44,9 @@ viewing and keeps Grafana's default admin password, so use it for a local look o
 ## Metrics
 
 Series are labelled `pid`, taken from the log's file name (`topic_freq.<pid>.log`; any other
-name is used as is), except `ros2_pulse_node_last_seen_age_seconds`, which is per node across
-processes.
+name is used as is), and `domain_id`, the process's DDS domain as the probe reports it (no label
+for a log that does not carry it), except `ros2_pulse_node_last_seen_age_seconds`, which is per
+node across processes.
 
 | Metric | Labels | Meaning |
 |---|---|---|
@@ -66,6 +67,7 @@ Useful queries:
 
 ```text
 max by (topic) (ros2_pulse_topic_publish_rate_hertz)     # headline publish rate per topic
+max by (domain_id, topic) (ros2_pulse_topic_publish_rate_hertz)  # the same, per DDS domain
 sum by (topic, pid) (ros2_pulse_topic_receive_rate_hertz) # callbacks per subscribing process
 increase(ros2_pulse_warns_total[5m]) > 0                  # any probe warn
 ```

@@ -60,25 +60,34 @@ Every series is labelled `pid`, taken from the probe's file name `topic_freq.<pi
 records carry no pid). A log with any other name, such as a shared
 `ROS_TOPIC_STATS_OUTPUT_FILE`, is labelled with its file name instead.
 
+Every series with a `pid` label also carries `domain_id`, the process's DDS domain as the probe
+reports it (see the [README](../README.md#json-lines-output-ros_topic_stats_formatjsonl)), so
+`/scan` in domain 0 and `/scan` in domain 7 on one host stay apart. It is constant per process, so
+it adds no series, and the `pid` matching in the example alert rules keeps working because both
+sides carry it. A log without the field (an older probe, or a process whose rcl contexts span
+domains) gets no `domain_id` label: its series are exactly what they were before. The Grafana
+dashboard's `domain` variable filters its panels by it.
+
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `ros2_pulse_topic_publish_rate_hertz` | gauge | `pid`, `topic`, `path` | Publish rate, `path` is `inter` or `intra` process. |
-| `ros2_pulse_topic_receive_rate_hertz` | gauge | `pid`, `topic`, `path` | Subscription callback rate. |
-| `ros2_pulse_topic_max_gap_seconds` | gauge | `pid`, `topic`, `side` | Largest inter-arrival gap, `side` is `pub` or `recv`. Only with `ROS_TOPIC_STATS_JITTER`. |
-| `ros2_pulse_topic_loaned_rate_hertz` | gauge | `pid`, `topic`, `side` | Middleware-loaned share of the publish (`pub`) or receive (`recv`) rate, a subset of the total. Absent when the window saw no loan. |
-| `ros2_pulse_topic_recv_lag_deficit_ratio` | gauge | `pid`, `topic` | While a `recv_lag` warn is active: `(pub - recv) / pub`. `pid` is the subscriber's. |
-| `ros2_pulse_warn_active` | gauge | `pid`, `kind`, `topic`, `node` | `1` per warn in the latest window: `topic_rate`, `topic_gap`, `node_missing`, `recv_lag`. The probe's warns name no side or transport, so a `pub` and a `recv` rule warning on one topic in one window are one series. `warns_total` counts both. |
-| `ros2_pulse_node_up` | gauge | `pid`, `node` | `1` if listed in the latest window, `0` if the probe reports it missing. |
+| `ros2_pulse_topic_publish_rate_hertz` | gauge | `pid`, `domain_id`, `topic`, `path` | Publish rate, `path` is `inter` or `intra` process. |
+| `ros2_pulse_topic_receive_rate_hertz` | gauge | `pid`, `domain_id`, `topic`, `path` | Subscription callback rate. |
+| `ros2_pulse_topic_max_gap_seconds` | gauge | `pid`, `domain_id`, `topic`, `side` | Largest inter-arrival gap, `side` is `pub` or `recv`. Only with `ROS_TOPIC_STATS_JITTER`. |
+| `ros2_pulse_topic_loaned_rate_hertz` | gauge | `pid`, `domain_id`, `topic`, `side` | Middleware-loaned share of the publish (`pub`) or receive (`recv`) rate, a subset of the total. Absent when the window saw no loan. |
+| `ros2_pulse_topic_recv_lag_deficit_ratio` | gauge | `pid`, `domain_id`, `topic` | While a `recv_lag` warn is active: `(pub - recv) / pub`. `pid` is the subscriber's. A publisher and a subscriber are compared only within one domain. |
+| `ros2_pulse_warn_active` | gauge | `pid`, `domain_id`, `kind`, `topic`, `node` | `1` per warn in the latest window: `topic_rate`, `topic_gap`, `node_missing`, `recv_lag`. The probe's warns name no side or transport, so a `pub` and a `recv` rule warning on one topic in one window are one series. `warns_total` counts both. |
+| `ros2_pulse_node_up` | gauge | `pid`, `domain_id`, `node` | `1` if listed in the latest window, `0` if the probe reports it missing. |
 | `ros2_pulse_node_last_seen_age_seconds` | gauge | `node` | Seconds since a window last listed the node. |
-| `ros2_pulse_process_window_seconds` | gauge | `pid` | The process's window period. |
-| `ros2_pulse_process_last_window_age_seconds` | gauge | `pid` | Seconds since the process's last window was read. Grows when a process stops flushing. |
-| `ros2_pulse_process_last_window_timestamp_seconds` | gauge | `pid` | Probe timestamp of that window, Unix seconds. |
-| `ros2_pulse_windows_total` | counter | `pid` | Windows read. |
-| `ros2_pulse_warns_total` | counter | `pid`, `kind` | Probe warns read. Catches a warn that came and went between two scrapes. |
+| `ros2_pulse_process_window_seconds` | gauge | `pid`, `domain_id` | The process's window period. |
+| `ros2_pulse_process_last_window_age_seconds` | gauge | `pid`, `domain_id` | Seconds since the process's last window was read. Grows when a process stops flushing. |
+| `ros2_pulse_process_last_window_timestamp_seconds` | gauge | `pid`, `domain_id` | Probe timestamp of that window, Unix seconds. |
+| `ros2_pulse_windows_total` | counter | `pid`, `domain_id` | Windows read. |
+| `ros2_pulse_warns_total` | counter | `pid`, `domain_id`, `kind` | Probe warns read. Catches a warn that came and went between two scrapes. |
 | `ros2_pulse_lines_skipped_total` | counter | none | Lines that were not probe output in either format (truncated, foreign). |
 
 Useful queries: `max by (topic) (ros2_pulse_topic_publish_rate_hertz)` is the probe's own
-headline rate (one publish can fire both paths, so the busier one, not the sum);
+headline rate (one publish can fire both paths, so the busier one, not the sum), and
+`max by (domain_id, topic) (...)` keeps it per DDS domain;
 `sum by (topic, pid) (ros2_pulse_topic_receive_rate_hertz)` is callbacks per subscribing
 process; `increase(ros2_pulse_warns_total[5m]) > 0` alerts on any probe warn. Ready-made
 rules are under [Alerting](#alerting).

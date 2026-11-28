@@ -89,6 +89,9 @@ class Window:
     # jsonl only: the probe's first window after attach and its atexit window. The text
     # format has no such marker.
     partial: bool = False
+    # The process's DDS domain (probes after 0.8.0, both formats). None when unknown: an older
+    # probe, or a process whose rcl contexts are in different domains.
+    domain_id: int | None = None
 
 
 def _warn_detail(w: dict) -> str:
@@ -157,7 +160,8 @@ def parse_jsonl_line(line: str) -> Window | None:
         ]
         endpoints = _jsonl_endpoints(rec.get("endpoints"))
         return Window(ts_ns, window_s, topics, list(rec.get("nodes", [])), warns, endpoints,
-                      partial=rec.get("partial") is True)
+                      partial=rec.get("partial") is True,
+                      domain_id=_domain_id(rec.get("domain_id")))
     except (KeyError, ValueError, TypeError):
         return None
 
@@ -194,6 +198,19 @@ def _jsonl_endpoints(raw: Any) -> list[EndpointWindow]:
     return out
 
 
+def _domain_id(v: Any) -> int | None:
+    """jsonl "domain_id" as the probe writes it, a non-negative JSON integer. Anything else
+    is no domain, never a lost window."""
+    if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+        return v
+    return None
+
+
+def _domain_id_text(v: str | None) -> int | None:
+    """The text header's domain_id=, decimal digits."""
+    return int(v) if v is not None and v.isascii() and v.isdigit() else None
+
+
 def _opt_float(v: Any) -> float | None:
     return None if v is None else float(v)
 
@@ -218,9 +235,10 @@ _TEXT_KINDS = ("TOPIC", "PUB", "RECV", "JITTER", "LOAN", "NODE", "WARN", "EP")
 class _TextBlock:
     """One text window under construction, keyed by topic in first-seen order."""
 
-    def __init__(self, ts_ns: int, window_s: float):
+    def __init__(self, ts_ns: int, window_s: float, domain_id: int | None = None):
         self.ts_ns = ts_ns
         self.window_s = window_s
+        self.domain_id = domain_id
         self.topics: dict[str, TopicWindow] = {}
         self.nodes: list[str] = []
         self.warns: list[Warn] = []
@@ -292,7 +310,7 @@ class _TextBlock:
 
     def window(self) -> Window:
         return Window(self.ts_ns, self.window_s, list(self.topics.values()), self.nodes, self.warns,
-                      self.endpoints)
+                      self.endpoints, domain_id=self.domain_id)
 
 
 class LogParser:
@@ -346,7 +364,8 @@ class LogParser:
     def _header(s: str) -> _TextBlock | None:
         kv = _kv(s[2:].split())
         try:
-            return _TextBlock(int(kv["ts_ns"]), float(kv["window_s"]))
+            return _TextBlock(int(kv["ts_ns"]), float(kv["window_s"]),
+                              _domain_id_text(kv.get("domain_id")))
         except (KeyError, ValueError):
             return None
 
