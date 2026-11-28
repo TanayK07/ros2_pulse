@@ -5,6 +5,22 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+### Fixed
+- **Serialized takes are counted on Humble.** `ros2 bag record`, and any node that subscribes
+  with `create_generic_subscription`, had no `RECV` line on Humble: rclcpp's
+  `GenericSubscription` fires no `rclcpp_subscription_init` and no `callback_start` there, and
+  Fast DDS and Cyclone DDS fire no `rmw_take` inside a serialized take, so nothing the probe
+  hooked saw the delivery. The same held for an rclpy `raw=True` subscription. The probe now
+  also wraps `rcl_take_serialized_message` by name, like the loan wrappers, and counts a
+  successful take into the subscription's receive rate only when no tracepoint counts it: it
+  skips subscriptions rclcpp registered (counted at `callback_start`), and it learns from the
+  first serialized take in the process whether the rmw fired `rmw_take` inside it (Jazzy and
+  newer do, and those takes are already counted). Each delivery is counted once on every
+  distro; Jazzy, Kilted and Rolling counts are unchanged. These receives carry no message age.
+  Unit tests cover every distro shape, and `test_serialized_take.py` runs a generic
+  subscription, a typed serialized subscription, an rclpy raw subscription and `ros2 bag
+  record` against a 50 Hz talker.
+
 ## [0.9.1] - 2026-11-29
 
 pulse-check judges jsonl logs by their partial flag and no longer fails a whole run over a process that lived too briefly or exited early. The probe, pulse_bridge and pulse-top are unchanged.

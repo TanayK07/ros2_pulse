@@ -21,6 +21,11 @@
 // attributed to a topic nor trusted as a receive. rcl_subscription_init links the rmw handle to
 // the topic, rclcpp_subscription_init marks a subscription as rclcpp's (counted at
 // callback_start instead), so one delivery is never counted twice.
+//
+// Serialized takes are the one receive both of those can miss: Humble's rclcpp
+// GenericSubscription (rosbag2, create_generic_subscription) fires no rclcpp init tracepoint
+// and no callback_start, and Humble's rmws fire no rmw_take inside a serialized take. The
+// rcl_take_serialized_message wrapper below counts exactly those (core/serialized_take.hpp).
 
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -45,6 +50,7 @@
 #include "ros2_pulse/core/env_config.hpp"
 #include "ros2_pulse/core/loan.hpp"
 #include "ros2_pulse/core/rate_spec.hpp"
+#include "ros2_pulse/core/serialized_take.hpp"
 #include "ros2_pulse/core/timer.hpp"
 #include "ros2_pulse/core/topic_registry.hpp"
 #include "ros2_pulse/core/tracetools_version.hpp"
@@ -557,8 +563,8 @@ auto realFn(const char* name) -> Fn {
 
 // The library is compiled with -fvisibility=hidden (KNOWN_ISSUES #14) so nothing leaks into
 // the dynamic symbol table of every preloaded process; the ros_trace_* interposers, the two
-// rcl loaned-message wrappers and the three rcl fini wrappers below are the ONLY contract and
-// are re-exported explicitly.
+// rcl loaned-message wrappers, the rcl serialized-take wrapper and the three rcl fini wrappers
+// below are the ONLY contract and are re-exported explicitly.
 // test/integration/test_symbols.py pins this.
 #define ROS2_PULSE_EXPORT __attribute__((visibility("default")))
 
@@ -649,6 +655,10 @@ ROS2_PULSE_EXPORT void ros_trace_rclcpp_intra_publish(const void* publisher_hand
 ROS2_PULSE_EXPORT void ros_trace_rmw_take(const void* rmw_subscription_handle, const void* message,
                                           int64_t source_timestamp, const bool taken) {
     ProbeRuntime::instance().registry().onTake(rmw_subscription_handle, taken, source_timestamp);
+    // Lets the serialized-take wrapper learn (once per process) whether this rmw fires rmw_take
+    // inside rmw_take_serialized_message (Jazzy+) or not (Humble). After that first serialized
+    // take, and in every process that never takes one, this is one relaxed global load.
+    ros2_pulse::core::noteRmwTakeTracepoint(taken);
     static auto fn =
         realFn<void (*)(const void*, const void*, int64_t, bool)>("ros_trace_rmw_take");
     if (fn) fn(rmw_subscription_handle, message, source_timestamp, taken);
@@ -725,6 +735,45 @@ ROS2_PULSE_EXPORT int32_t rcl_take_loaned_message(const void* subscription, void
     if (loaned_message != nullptr &&
         ros2_pulse::core::countLoanedTake(ret, *loaned_message)) {
         ProbeRuntime::instance().registry().onLoanedTake(subscription);
+    }
+    return ret;
+}
+
+// ---- serialized takes: an rcl function, NOT a tracepoint ----
+//
+// rclcpp reaches rcl_take_serialized_message from SubscriptionBase::take_serialized (librclcpp,
+// through its PLT) for every subscription whose is_serialized() is true: GenericSubscription
+// and a typed Subscription<T> with a SerializedMessage callback. rclpy calls it for a raw=True
+// subscription. Per distro (rclcpp, rmw_fastrtps, rmw_cyclonedds sources):
+//  - Humble: GenericSubscription fires no rclcpp_subscription_init / callback_added and calls
+//    its callback without callback_start; the rmw fires no rmw_take for a serialized take. So
+//    a GenericSubscription or an rclpy raw subscription was counted by nothing.
+//  - Jazzy, Kilted, Rolling: GenericSubscription fires both init tracepoints and dispatches
+//    through AnySubscriptionCallback (callback_start), and the rmw fires rmw_take inside the
+//    serialized take. Both were already counted, and must not be counted again here.
+// The wrapper counts a successful take only when the rmw did not fire rmw_take inside it
+// (learned once per process, core/serialized_take.hpp) and the registry does not know the
+// subscription as rclcpp-owned (counted at callback_start). Same ABI rules as the loaned
+// wrappers: rcl_take_serialized_message(const rcl_subscription_t*, rcl_serialized_message_t*,
+// rmw_message_info_t*, rmw_subscription_allocation_t*) is identical humble..rolling, only
+// opaque pointers and the int32_t rcl_ret_t cross, nothing is dereferenced, and an unresolvable
+// real symbol warns once and returns RCL_RET_ERROR rather than crash.
+
+ROS2_PULSE_EXPORT int32_t rcl_take_serialized_message(const void* subscription,
+                                                      void* serialized_message,
+                                                      void* message_info, void* allocation) {
+    using Fn = int32_t (*)(const void*, void*, void*, void*);
+    static auto fn = reinterpret_cast<Fn>(realRclSym("rcl_take_serialized_message"));
+    if (fn == nullptr) {
+        warnUnresolved("rcl_take_serialized_message");
+        return kRclRetError;
+    }
+    bool counted_by_tracepoint = false;
+    const int32_t ret = ros2_pulse::core::forwardSerializedTake(
+        [&] { return fn(subscription, serialized_message, message_info, allocation); },
+        counted_by_tracepoint);
+    if (ros2_pulse::core::countSerializedTake(ret) && !counted_by_tracepoint) {
+        ProbeRuntime::instance().registry().onSerializedTake(subscription);
     }
     return ret;
 }

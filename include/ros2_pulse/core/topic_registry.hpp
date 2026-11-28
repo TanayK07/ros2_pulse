@@ -88,7 +88,9 @@ struct sEndpointCounter {
 
     // pub:  rcl_publish | rclcpp_intra_publish (iron+) | loaned subset of inter (rcl wrapper).
     // recv: callback_start(intra=false) for rclcpp subscriptions, a successful rmw_take for
-    //       every other rcl client (rclpy, rclc, ...), never both for one subscription |
+    //       every other rcl client (rclpy, rclc, ...), never both for one subscription, or a
+    //       successful rcl_take_serialized_message where neither fires (Humble's rclcpp
+    //       GenericSubscription, a Humble rclpy raw subscription) |
     //       callback_start(intra=true) | loaned subset of the total (rcl_take_loaned_message).
     std::atomic<uint64_t> inter{0};
     std::atomic<uint64_t> intra{0};
@@ -309,6 +311,14 @@ public:
     /// unless @p counted_by_tracepoint: on Jazzy+ the plain rcl_publish tracepoint fires inside
     /// the loaned call and onPublish already counted it, on Humble nothing did.
     void onLoanedPublish(const void* pub_handle, bool counted_by_tracepoint);
+    /// A successful rcl_take_serialized_message (RCL_RET_OK) on the rcl subscription handle
+    /// rcl_subscription_init carried, for which the rmw fired no rmw_take tracepoint (the probe
+    /// layer decides that, see core/serialized_take.hpp). Counts into recv_inter unless the
+    /// subscription is rclcpp-owned, whose receives callback_start counts (a typed
+    /// Subscription<T> with a SerializedMessage callback, or Jazzy+'s GenericSubscription).
+    /// Humble's GenericSubscription fires no rclcpp_subscription_init, so it stays unowned and
+    /// this is its only receive signal. Unknown handles are ignored.
+    void onSerializedTake(const void* sub_handle);
     /// A successful rcl_take_loaned_message (RCL_RET_OK, non-null message) on the rcl
     /// subscription handle rcl_subscription_init carried. Counts the loaned subset only; the
     /// receive total stays the callback_start count, which the loaned callback also fires.
@@ -420,14 +430,24 @@ private:
     // nullptr when the handle is unknown, kTakeOwnedByRclcpp's sentinel for an rclcpp-owned
     // subscription, otherwise the subscription's endpoint.
     auto resolveTake(const void* rmw_sub_handle) const -> sEndpointCounter*;
-    // Thread-local cache tag: registry id, the KIND of key, and (for callbacks and rmw handles)
-    // the subscription-graph epoch. The kind keeps one address recycled across kinds (a
+    // Caller must hold the lock (shared suffices). rcl subscription handle -> endpoint for the
+    // serialized-take path, with the same sentinels as resolveTake (kTakeUnknownHandle for a
+    // handle never initialized, kTakeOwnedByRclcpp for an rclcpp-owned subscription).
+    auto resolveSerializedTake(const void* sub_handle) const -> sEndpointCounter*;
+    // Thread-local cache tag: registry id, the KIND of key (3 bits), and (for callbacks, rmw
+    // handles and serialized-take verdicts) the subscription-graph epoch. The kind keeps one address recycled across kinds (a
     // destroyed publisher's handle reused as a subscription handle, or a callback object) from
     // ever being served the other kind's endpoint; the epoch makes any subscription (re)init or
     // callback_added invalidate every thread's cached callback and take verdicts.
-    enum eTlsKind : uint64_t { kTlsPub = 0, kTlsSubHandle = 1, kTlsCallback = 2, kTlsRmw = 3 };
+    enum eTlsKind : uint64_t {
+        kTlsPub = 0,
+        kTlsSubHandle = 1,
+        kTlsCallback = 2,
+        kTlsRmw = 3,
+        kTlsSerialized = 4,  // rcl subscription handle, serialized-take verdict (needs the epoch)
+    };
     auto tlsTag(eTlsKind kind, uint32_t epoch) const -> uint64_t {
-        return (m_id << 34) | (static_cast<uint64_t>(kind) << 32) | epoch;
+        return (m_id << 35) | (static_cast<uint64_t>(kind) << 32) | epoch;
     }
     auto epochTag(eTlsKind kind) const -> uint64_t {
         return tlsTag(kind, m_sub_epoch.load(std::memory_order_relaxed));

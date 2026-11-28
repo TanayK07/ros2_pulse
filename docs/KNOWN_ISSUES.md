@@ -24,6 +24,7 @@ planned work is in [ROADMAP.md](ROADMAP.md).
 | 15 | Medium | efficiency | TLS cache hash aliased on allocator strides (about 90 % misses under realistic farms, +2-4 % workload CPU) | [#19](https://github.com/TanayK07/ros2_pulse/pull/19) |
 | 16 | High | correctness | After a SIGSTOP of the probed process the flush timer replayed every missed tick, so ~0-length windows with a ~0 ms gap buried the stall | [#62](https://github.com/TanayK07/ros2_pulse/pull/62) |
 | 17 | High | correctness | Counters were per topic per process: same-topic endpoints in one process shared one counter (interleaved gaps, summed rates per node, one node's `/rosout` kept every node alive) | [#72](https://github.com/TanayK07/ros2_pulse/pull/72) |
+| 18 | Medium | correctness | Serialized takes were not counted on Humble: `ros2 bag record` and any `create_generic_subscription` (no `callback_start`, no `rmw_take` there) and rclpy `raw=True` subscriptions had no `RECV` line | [#94](https://github.com/TanayK07/ros2_pulse/pull/94) |
 
 Sub-items referenced from code: 8a is the timer first-fire off-by-one, 8b is the nominal
 window denominator (both fixed in #9). 17a is endpoint teardown, found in the #72 review and

@@ -106,6 +106,11 @@ probe works with no tracing session and adds no DDS traffic.
   successful call is counted as a loan and reported as an additive `LOAN <topic> pub|recv hz=`
   line (a subset of the `TOPIC` / `RECV` total, absent when zero). See
   [docs/DESIGN.md](docs/DESIGN.md#loaned-messages-wrapping-rcl-not-a-tracepoint).
+- Serialized takes get the same treatment: on Humble, rclcpp's `GenericSubscription` (what
+  `ros2 bag record` and `create_generic_subscription` use) fires no callback tracepoint and the
+  rmw fires no take tracepoint, so the probe also wraps `rcl_take_serialized_message` and counts
+  a take there only when no tracepoint already did. See
+  [docs/DESIGN.md](docs/DESIGN.md#serialized-takes-wrapping-rcl_take_serialized_message).
 - A background timer snapshots and resets the counts every `ROS_TOPIC_STATISTICS_PUBLISH_PERIOD`
   seconds and appends the rates to `ROS_TOPIC_STATS_OUTPUT_FILE`.
 
@@ -266,7 +271,8 @@ EP /scan recv id=8 node=/local_costmap/local_costmap inter=20.000000 intra=0.000
 
 - `side` is `pub` or `recv`. `inter` / `intra` mean the same as on the `PUB` / `RECV` lines, for
   this one handle. Receives are counted where the topic rates count them: `callback_start` for
-  rclcpp (both transports), a successful `rmw_take` for rclpy and other rcl clients.
+  rclcpp (both transports), a successful `rmw_take` for rclpy and other rcl clients, and a
+  successful `rcl_take_serialized_message` where neither fires (Humble's `GenericSubscription`).
 - `id` is unique within the process for the endpoint's lifetime. Two subscriptions of one node on
   one topic (two costmap layers on `/scan`) are two entries with two ids, never one summed rate.
 - `node` is absent when the probe never saw that node's `rcl_node_init`.
@@ -652,8 +658,17 @@ are in [`test/orin/RESULTS.md`](test/orin/RESULTS.md).
   `rcl_publish` for publishes and the rmw's `rmw_take` tracepoint for receives (rclpy itself was
   never instrumented, [ros2_tracing#15](https://github.com/ros2/ros2_tracing/issues/15)). The
   receive side depends on the rmw emitting `rmw_take`: Cyclone DDS and Fast DDS do on every distro,
-  Connext only from Jazzy. On Humble, serialized and loaned takes (for example rosbag2 recording)
-  emit no tracepoint, so they are not counted for non-rclcpp subscribers.
+  Connext only from Jazzy. On Humble a loaned take emits no tracepoint, so it is not counted for
+  a non-rclcpp subscriber.
+- Serialized takes are counted by wrapping `rcl_take_serialized_message`, by name, under the same
+  ABI rules as the loan wrappers below. It only matters where nothing else counts them: on
+  Humble, rclcpp's `GenericSubscription` (`ros2 bag record`, `create_generic_subscription`)
+  fires no `callback_start` and Fast DDS and Cyclone DDS fire no `rmw_take` inside a serialized
+  take, so in 0.9.1 and earlier a recorder or an rclpy `raw=True` subscriber on Humble had no
+  `RECV` line. On Jazzy, Kilted and Rolling both hooks already count them, and the wrapper stands down:
+  it learns from the first serialized take whether `rmw_take` fired inside it, and it skips
+  subscriptions rclcpp registered (counted at `callback_start`), so a delivery is counted once
+  on every distro. Those receives carry no message age, which is measured at `rmw_take`.
 - Loaned-message counts (`LOAN` lines, `pub_loaned_hz` / `recv_loaned_hz`) come from wrapping
   `rcl_publish_loaned_message` and `rcl_take_loaned_message`, not from a tracepoint. Those
   signatures are stable within a distro and identical from Humble to Rolling today, but rcl does
