@@ -7,7 +7,7 @@ encoding differs. pulse-top, pulse-export and `pulse-check` read both. pulse_bri
 ## Text
 
 ```text
-# ts_ns=1782887153899445923 window_s=5.000
+# ts_ns=1782887153899445923 window_s=5.000 domain_id=0
 TOPIC /scan 20.000000
 PUB /points inter=0.000000 intra=30.000000
 JITTER /scan recv max_dt_ms=52.500
@@ -21,7 +21,7 @@ WARN NODE /lidar_driver missing
 
 | Line | Meaning |
 |---|---|
-| `# ts_ns=... window_s=...` | Window header: end time in epoch nanoseconds and the measured window length. |
+| `# ts_ns=... window_s=... domain_id=...` | Window header: end time in epoch nanoseconds, the measured window length, and the process's DDS domain (absent when unknown). |
 | `TOPIC <topic> <hz>` | Publish rate, inter-process. |
 | `PUB <topic> inter= intra=` | Publish rate split by path. Iron and newer, where rclcpp has an intra-process publish tracepoint. |
 | `RECV <topic> inter= intra=` | Callback rate in this process, split by transport. This is where intra-process traffic shows up on every distro. |
@@ -39,7 +39,7 @@ absent rather than `0`, and `/rosout`, `/parameter_events` and `/diagnostics` ar
 One object per window, `\n` terminated, so `tail -f pulse.log | jq .` works.
 
 ```json
-{"ts_ns":"1782887153899445923","window_s":5.000,
+{"ts_ns":"1782887153899445923","window_s":5.000,"domain_id":0,
  "topics":[{"topic":"/scan","recv_inter_hz":20.000000,"recv_intra_hz":0.000000,
             "recv_endpoint_seen":true,"recv_max_dt_ms":52.500,
             "recv_min_dt_ms":47.800,"recv_stddev_dt_ms":0.900,
@@ -66,6 +66,10 @@ Rules a consumer can rely on:
   digits in JavaScript or `jq`.
 - **`topics`, `endpoints` (since 0.7.0), `nodes` and `warns` are always present**, empty when there is
   nothing to report.
+- **`domain_id`** is the process's DDS domain: the one its rcl context joined, so an
+  init-options override wins over `ROS_DOMAIN_ID`. Absent when unknown: an older probe, or a
+  process whose contexts are in different domains (a domain bridge). Same value as the text
+  header's `domain_id=`.
 - **`"partial": true`** marks the first window after attach and the last one written at exit.
   Their rates are logged but never judged against the spec.
 - **`warns[].kind`** is `topic_rate`, `topic_gap` or `node_missing`, with the numbers as JSON

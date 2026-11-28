@@ -60,7 +60,7 @@ Hz to a small rolling file.
 ## What you get
 
 ```
-# ts_ns=1782887153899445923 window_s=5.000
+# ts_ns=1782887153899445923 window_s=5.000 domain_id=0
 TOPIC /scan 20.000000                      # publish-side, inter-process
 PUB   /points inter=0.000000 intra=30.000000   # publish-side incl. intra (Iron+)
 RECV  /scan inter=20.000000 intra=0.000000 # receive-side, BOTH transports
@@ -197,7 +197,7 @@ JSON object on one line, `\n`-terminated, UTF-8 ([jsonlines.org](https://jsonlin
 format; only the encoding changes.
 
 ```json
-{"ts_ns":"1782887153899445923","window_s":5.000,"topics":[{"topic":"/scan","pub_inter_hz":20.000000,"pub_intra_hz":0.000000,"recv_inter_hz":20.000000,"recv_intra_hz":0.000000,"recv_endpoint_seen":true,"recv_max_dt_ms":21.284}],"nodes":["/perception"],"warns":[{"kind":"topic_rate","topic":"/scan","hz":1.200000,"min_hz":18,"max_hz":22}]}
+{"ts_ns":"1782887153899445923","window_s":5.000,"domain_id":0,"topics":[{"topic":"/scan","pub_inter_hz":20.000000,"pub_intra_hz":0.000000,"recv_inter_hz":20.000000,"recv_intra_hz":0.000000,"recv_endpoint_seen":true,"recv_max_dt_ms":21.284}],"nodes":["/perception"],"warns":[{"kind":"topic_rate","topic":"/scan","hz":1.200000,"min_hz":18,"max_hz":22}]}
 ```
 
 Schema rules, pinned by golden-byte unit tests:
@@ -224,6 +224,13 @@ Schema rules, pinned by golden-byte unit tests:
 - `topics`, `nodes` and `warns` are always present (empty arrays when empty), so `.warns[]`
   needs no null guards. Probe 0.7 adds `endpoints` (also always present in probe output, see
   [below](#per-node-per-endpoint-breakdown)); a record without it comes from an older probe.
+- `domain_id` is the process's DDS domain, a JSON number (`domain_id=` at the end of the text
+  header). It is the domain rmw joined, read with `rcl_context_get_domain_id()` when `rcl_init`
+  runs, so an init-options override (`rclcpp::InitOptions::set_domain_id()`,
+  `rclpy.init(domain_id=...)`) wins over `ROS_DOMAIN_ID`. Before the first `rcl_init`, or if
+  that rcl call is unavailable, the probe falls back to `ROS_DOMAIN_ID` (unset or empty is 0;
+  anything but a plain decimal integer gives no field). A process whose contexts are in
+  different domains (a domain bridge) carries no `domain_id`; neither do older probes.
 - `"partial":true` marks the probe's first window after attach and the one written at exit,
   the two it never judges alerts on: the first one's rates are diluted by the time before
   traffic started, the exit one is cut short. Absent on every other window (and in older

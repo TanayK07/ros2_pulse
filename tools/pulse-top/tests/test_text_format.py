@@ -122,3 +122,37 @@ class TestTextFormat:
         feed_all(p, "hello\nworld\n")
         assert p.unrecognised == 2
         assert p.windows == 0
+
+
+class TestDomainId:
+    """The process's DDS domain (domain_id): a trailing header field in text, a top-level
+    number in jsonl. Both encodings of one window agree, and a log without it still reads."""
+
+    def test_text_and_jsonl_twins_carry_the_same_domain(self):
+        text = TEXT.replace("window_s=5.000\n", "window_s=5.000 domain_id=7\n", 1)
+        jsonl = JSONL.replace('"window_s":5.000,', '"window_s":5.000,"domain_id":7,', 1)
+        [w] = feed_all(LogParser(), text)
+        assert w.domain_id == 7
+        assert w == parse_jsonl_line(jsonl)
+
+    def test_older_logs_have_no_domain(self):
+        [w] = feed_all(LogParser(), TEXT)
+        assert w.domain_id is None
+        assert parse_jsonl_line(JSONL).domain_id is None
+
+    def test_a_bad_domain_costs_the_domain_not_the_window(self):
+        for bad in ('"7"', "-1", "true", "1.5", "null", '"x"'):
+            w = parse_jsonl_line(
+                JSONL.replace('"window_s":5.000,', f'"window_s":5.000,"domain_id":{bad},', 1))
+            assert w is not None and w.domain_id is None, bad
+            assert len(w.topics) == 3
+        for bad in ("x", "-1", "", "²"):
+            text = TEXT.replace("window_s=5.000\n", f"window_s=5.000 domain_id={bad}\n", 1)
+            [w] = feed_all(LogParser(), text)
+            assert w.domain_id is None, bad
+            assert len(w.topics) == 3
+
+    def test_unknown_header_fields_are_ignored(self):
+        text = TEXT.replace("window_s=5.000\n", "window_s=5.000 domain_id=0 future=1\n", 1)
+        [w] = feed_all(LogParser(), text)
+        assert w.domain_id == 0 and len(w.topics) == 3

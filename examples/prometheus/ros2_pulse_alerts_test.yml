@@ -154,6 +154,42 @@ tests:
               summary: "pid 7000 stopped writing probe windows"
               description: "pulse-export has read no window from pid 7000 for 68 s, more than three of its window periods. The process crashed or hung, exited while writing a text-format log, or has no reported topics and has been idle."
 
+  # Probes that report their DDS domain add domain_id to every per-process series. The
+  # silent-topic match on the process series still pairs, and the alert names the domain:
+  # /scan in domain 1 stopped while /scan in domain 0 goes on.
+  - name: a silent topic in one domain alerts with its domain_id
+    interval: 5s
+    input_series:
+      - series: 'ros2_pulse_topic_publish_rate_hertz{job="ros2_pulse",instance="robot:10061",pid="4242",domain_id="0",topic="/scan",path="inter"}'
+        values: '20x36'
+      - series: 'ros2_pulse_topic_publish_rate_hertz{job="ros2_pulse",instance="robot:10061",pid="4343",domain_id="1",topic="/scan",path="inter"}'
+        values: '20x5 stale'
+      - series: 'ros2_pulse_process_last_window_age_seconds{job="ros2_pulse",instance="robot:10061",pid="4242",domain_id="0"}'
+        values: '2x36'
+      - series: 'ros2_pulse_process_window_seconds{job="ros2_pulse",instance="robot:10061",pid="4242",domain_id="0"}'
+        values: '5x36'
+      - series: 'ros2_pulse_process_last_window_age_seconds{job="ros2_pulse",instance="robot:10061",pid="4343",domain_id="1"}'
+        values: '2x36'
+      - series: 'ros2_pulse_process_window_seconds{job="ros2_pulse",instance="robot:10061",pid="4343",domain_id="1"}'
+        values: '5x36'
+    alert_rule_test:
+      - eval_time: 95s
+        alertname: ROS2PulseTopicSilent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: ros2_pulse
+              instance: "robot:10061"
+              pid: "4343"
+              domain_id: "1"
+              topic: /scan
+            exp_annotations:
+              summary: "/scan stopped publishing (pid 4343)"
+              description: "Process 4343 published /scan at up to 20 Hz in the last 15 minutes and has published nothing for at least a minute, while it still writes windows."
+      - eval_time: 95s
+        alertname: ROS2PulseProcessStale
+        exp_alerts: []
+
   # ROS_TOPIC_STATISTICS_PUBLISH_PERIOD=120: the threshold is 360 s, past a fixed five
   # minutes. pulse-export keeps a process for four of its periods (480 s) when that is
   # longer, so the alert still fires before the series goes stale.

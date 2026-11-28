@@ -17,6 +17,34 @@
   "templating": {
     "list": [
       {
+        "name": "domain_id",
+        "label": "domain",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": {
+          "query": "label_values(ros2_pulse_process_window_seconds, domain_id)",
+          "refId": "domain_id"
+        },
+        "definition": "label_values(ros2_pulse_process_window_seconds, domain_id)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "sort": 3
+      },
+      {
         "name": "topic",
         "label": "topic",
         "type": "query",
@@ -25,10 +53,10 @@
           "uid": "prometheus"
         },
         "query": {
-          "query": "label_values({__name__=~\"ros2_pulse_topic_.+\"}, topic)",
+          "query": "label_values({__name__=~\"ros2_pulse_topic_.+\",domain_id=~\"$domain_id\"}, topic)",
           "refId": "topic"
         },
-        "definition": "label_values({__name__=~\"ros2_pulse_topic_.+\"}, topic)",
+        "definition": "label_values({__name__=~\"ros2_pulse_topic_.+\",domain_id=~\"$domain_id\"}, topic)",
         "refresh": 2,
         "multi": true,
         "includeAll": true,
@@ -71,7 +99,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "count(ros2_pulse_process_last_window_age_seconds <= 2 * ros2_pulse_process_window_seconds + 5) or vector(0)",
+          "expr": "count(ros2_pulse_process_last_window_age_seconds{domain_id=~\"$domain_id\"} <= 2 * ros2_pulse_process_window_seconds{domain_id=~\"$domain_id\"} + 5) or vector(0)",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -127,7 +155,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "count(ros2_pulse_node_up == 1) or vector(0)",
+          "expr": "count(ros2_pulse_node_up{domain_id=~\"$domain_id\"} == 1) or vector(0)",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -183,7 +211,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "count(ros2_pulse_node_up == 0) or vector(0)",
+          "expr": "count(ros2_pulse_node_up{domain_id=~\"$domain_id\"} == 0) or vector(0)",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -243,7 +271,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(ros2_pulse_warn_active) or vector(0)",
+          "expr": "sum(ros2_pulse_warn_active{domain_id=~\"$domain_id\"}) or vector(0)",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -303,7 +331,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (topic) (ros2_pulse_topic_publish_rate_hertz{topic=~\"$topic\"})",
+          "expr": "max by (topic) (ros2_pulse_topic_publish_rate_hertz{domain_id=~\"$domain_id\",topic=~\"$topic\"})",
           "legendFormat": "{{topic}}",
           "refId": "A"
         }
@@ -355,7 +383,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (topic, pid) (ros2_pulse_topic_receive_rate_hertz{topic=~\"$topic\"})",
+          "expr": "sum by (topic, pid) (ros2_pulse_topic_receive_rate_hertz{domain_id=~\"$domain_id\",topic=~\"$topic\"})",
           "legendFormat": "{{topic}} (pid {{pid}})",
           "refId": "A"
         }
@@ -407,7 +435,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (topic, side) (ros2_pulse_topic_max_gap_seconds{topic=~\"$topic\"})",
+          "expr": "max by (topic, side) (ros2_pulse_topic_max_gap_seconds{domain_id=~\"$domain_id\",topic=~\"$topic\"})",
           "legendFormat": "{{topic}} {{side}}",
           "refId": "A"
         }
@@ -459,7 +487,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "ros2_pulse_topic_recv_lag_deficit_ratio{topic=~\"$topic\"}",
+          "expr": "ros2_pulse_topic_recv_lag_deficit_ratio{domain_id=~\"$domain_id\",topic=~\"$topic\"}",
           "legendFormat": "{{topic}} (pid {{pid}})",
           "refId": "A"
         }
@@ -510,7 +538,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "ros2_pulse_warn_active == 1",
+          "expr": "ros2_pulse_warn_active{domain_id=~\"$domain_id\"} == 1",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -566,7 +594,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (node) (ros2_pulse_node_up)",
+          "expr": "max by (node) (ros2_pulse_node_up{domain_id=~\"$domain_id\"})",
           "legendFormat": "{{node}}",
           "refId": "A"
         }
@@ -634,7 +662,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "ros2_pulse_process_last_window_age_seconds",
+          "expr": "ros2_pulse_process_last_window_age_seconds{domain_id=~\"$domain_id\"}",
           "legendFormat": "pid {{pid}}",
           "refId": "A"
         }

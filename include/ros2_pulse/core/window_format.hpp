@@ -6,6 +6,8 @@
 #ifndef ROS2_PULSE__CORE__WINDOW_FORMAT_HPP_
 #define ROS2_PULSE__CORE__WINDOW_FORMAT_HPP_
 
+#include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -18,7 +20,7 @@ namespace ros2_pulse::core {
 ///
 /// Layout (one trailing blank line closes the block):
 /// @code
-/// # ts_ns=<ts_ns> window_s=<window_s to 3dp>
+/// # ts_ns=<ts_ns> window_s=<window_s to 3dp> [domain_id=<n>]
 /// TOPIC <topic> <pub_inter_hz to 6dp>          // when TopicRegistry::shouldEmitTopic(stat, emit_idle)
 /// LOAN <topic> pub hz=<pub_loaned_hz to 6dp>  // when pub_loaned_count>0 (subset of TOPIC)
 /// RECV <topic> inter=<recv_inter_hz to 6dp> intra=<recv_intra_hz to 6dp>  // when any recv count>0
@@ -43,12 +45,18 @@ namespace ros2_pulse::core {
 /// position. `node=` is omitted when the owning node is unknown; `max_dt_ms=` / `loaned_hz=` only
 /// when measured. nullptr (the default) keeps the output byte-identical to the pre-EP format.
 ///
+/// @p domain_id (the process's DDS domain, see domain_id.hpp) is appended to the header as one
+/// more key=value field, after window_s, so `sscanf("# ts_ns=%lld window_s=%lf")` and every
+/// prefix regex keep matching. std::nullopt (the default, and a process whose contexts span
+/// domains) leaves the header byte-identical to the pre-domain format.
+///
 /// Pure (no ROS / tracetools / I/O dependency) so the probe can build the whole window once and
 /// write it with a single call, and so the exact format is unit-testable.
 auto formatWindow(const std::vector<sTopicStat>& stats, const std::vector<std::string>& nodes,
                   long long ts_ns, double window_s, bool emit_idle,
                   const std::vector<std::string>& warnings = {},
-                  const std::vector<sEndpointStat>* endpoints = nullptr) -> std::string;
+                  const std::vector<sEndpointStat>* endpoints = nullptr,
+                  std::optional<std::size_t> domain_id = std::nullopt) -> std::string;
 
 /// @brief Render one flush window as ONE JSON Lines record (ROS_TOPIC_STATS_FORMAT=jsonl,
 /// ROADMAP R6): a single JSON object on a single line, '\n'-terminated, UTF-8, per
@@ -56,7 +64,7 @@ auto formatWindow(const std::vector<sTopicStat>& stats, const std::vector<std::s
 ///
 /// Shape (exact bytes pinned by test_window_format_jsonl.cpp golden tests):
 /// @code
-/// {"ts_ns":"<int64>","window_s":W.WWW,"partial":true,
+/// {"ts_ns":"<int64>","window_s":W.WWW,"domain_id":N,"partial":true,
 ///  "topics":[{"topic":"/x","pub_inter_hz":N,"pub_intra_hz":N,
 ///             "recv_inter_hz":N,"recv_intra_hz":N,"recv_endpoint_seen":true,
 ///             "pub_max_dt_ms":N,"recv_max_dt_ms":N,"recv_min_dt_ms":N,"recv_stddev_dt_ms":N,
@@ -87,6 +95,10 @@ auto formatWindow(const std::vector<sTopicStat>& stats, const std::vector<std::s
 /// started, and the one written at exit. Absent means a full window (or an older probe). jsonl
 /// only: the text header is sscanf'd by more readers than this repo's.
 ///
+/// `"domain_id"` (a JSON number, only when @p domain_id has a value) is the process's DDS domain,
+/// the same value as the text header's `domain_id=`. Absent means unknown: an older probe, or a
+/// process whose rcl contexts are in different domains.
+///
 /// Design decisions, each mirrored from the text format or from exporter prior art:
 ///  - `ts_ns` is a decimal STRING, not a JSON number: epoch nanoseconds (~1.8e18) exceed
 ///    2^53-1, so a number would silently lose the low digits in every IEEE-754-double consumer
@@ -115,7 +127,8 @@ auto formatWindowJsonl(const std::vector<sTopicStat>& stats, const std::vector<s
                        long long ts_ns, double window_s, bool emit_idle,
                        const std::vector<sRateWarning>& warnings = {},
                        const std::vector<sEndpointStat>* endpoints = nullptr,
-                       bool partial = false) -> std::string;
+                       bool partial = false,
+                       std::optional<std::size_t> domain_id = std::nullopt) -> std::string;
 
 /// "pub" / "recv": the side token both formats use for an endpoint (and JITTER / LOAN lines).
 auto endpointSideName(eEndpointSide side) -> const char*;

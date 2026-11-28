@@ -88,6 +88,27 @@ def test_jsonl_windows_are_valid_json_with_real_rates():
         assert lo <= max(e["inter_hz"] for e in eps) <= hi, eps
 
 
+def test_windows_carry_the_process_domain_id():
+    """Every window names the process's DDS domain: from ROS_DOMAIN_ID in both formats, 0 when
+    it is unset, and the init-options domain (what rcl actually joined) over the env var."""
+    with tempfile.TemporaryDirectory() as d:
+        env7 = {"ROS_DOMAIN_ID": "7", "ROS_TOPIC_STATS_FORMAT": "jsonl"}
+        wins = _jsonl_windows(ph.run_single("talker", os.path.join(d, "a.jsonl"), run_s=3.0,
+                                            period="1.0", extra_env=env7))
+        assert wins and all(w.get("domain_id") == 7 for w in wins), wins
+
+        text = ph.run_single("talker", os.path.join(d, "b.log"), run_s=3.0, period="1.0",
+                             extra_env={"ROS_DOMAIN_ID": ""})
+        headers = [ln for ln in text.splitlines() if ln.startswith("# ts_ns=")]
+        assert headers and all(ln.endswith(" domain_id=0") for ln in headers), text
+
+        env3 = {"ROS_DOMAIN_ID": "3", "ROS_TOPIC_STATS_FORMAT": "jsonl"}
+        wins = _jsonl_windows(ph.run_single("domain_talker", os.path.join(d, "c.jsonl"),
+                                            run_s=3.0, period="1.0", extra_env=env3,
+                                            mode_args=(9,)))
+        assert wins and all(w.get("domain_id") == 9 for w in wins), wins
+
+
 def test_text_endpoint_lines_are_opt_in():
     """ROS_TOPIC_STATS_ENDPOINTS=1 appends EP lines to text windows; without it the text
     format is unchanged (no EP line at all)."""
