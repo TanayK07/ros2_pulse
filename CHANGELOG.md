@@ -5,6 +5,10 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-11-29
+
+pulse-check judges jsonl logs by their partial flag and no longer fails a whole run over a process that lived too briefly or exited early. The probe, pulse_bridge and pulse-top are unchanged.
+
 ### Fixed
 - **pulse-check judges jsonl logs by their `partial` flag and skips logs it cannot judge.**
   A log that marks windows `"partial": true` (jsonl since 0.7.0) is judged on its last
