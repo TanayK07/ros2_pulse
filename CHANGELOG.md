@@ -5,6 +5,10 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-11-29
+
+The probe counts serialized takes that no tracepoint sees: on Humble, `ros2 bag record`, `create_generic_subscription` and rclpy `raw=True` subscribers now show their receives. Jazzy and later already counted them and are unchanged. pulse-check, pulse_bridge and pulse-top are unchanged.
+
 ### Fixed
 - **Serialized takes are counted on Humble.** `ros2 bag record`, and any node that subscribes
   with `create_generic_subscription`, had no `RECV` line on Humble: rclcpp's
