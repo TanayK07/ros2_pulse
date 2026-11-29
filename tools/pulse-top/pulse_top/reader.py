@@ -106,8 +106,13 @@ class MultiFollower:
 
 def default_log_path() -> str | None:
     """Glob for every per-process probe log, not the newest one: a live stack is
-    one file per node and the newest file is one node of it."""
-    for d in (os.environ.get("TMPDIR") or tempfile.gettempdir(), "/tmp"):
+    one file per node and the newest file is one node of it. Looks in
+    $ROS_TOPIC_STATS_OUTPUT_DIR first, where the probe writes when it is set."""
+    dirs = [os.environ.get("TMPDIR") or tempfile.gettempdir(), "/tmp"]
+    out_dir = os.environ.get("ROS_TOPIC_STATS_OUTPUT_DIR", "")
+    if out_dir.startswith("/"):  # the probe ignores a relative one too
+        dirs.insert(0, out_dir)
+    for d in dirs:
         pattern = os.path.join(d, "topic_freq.*.log")
         if glob.glob(pattern):
             return pattern

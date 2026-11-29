@@ -487,4 +487,17 @@ auto defaultOutputPath(long pid, const char* tmpdir) -> std::string {
     return dir + "/topic_freq." + std::to_string(pid) + ".log";
 }
 
+auto outputPathFor(long pid, const char* output_dir, const char* tmpdir) -> std::string {
+    // Same absolute-only rule (and slash normalization) as TMPDIR, for the same reason: the cwd
+    // of a preloaded host is unknown. The only difference is precedence.
+    if (output_dir != nullptr && output_dir[0] == '/') {
+        return defaultOutputPath(pid, output_dir);
+    }
+    return defaultOutputPath(pid, tmpdir);
+}
+
+auto outputDirIgnored(const char* output_dir) -> bool {
+    return output_dir != nullptr && output_dir[0] != '\0' && output_dir[0] != '/';
+}
+
 }  // namespace ros2_pulse::core

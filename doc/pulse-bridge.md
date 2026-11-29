@@ -28,7 +28,7 @@ ros2 topic echo /statistics
 | Parameter | Default | Meaning |
 |---|---|---|
 | `files` | `[]` | Explicit log paths to follow. |
-| `glob` | `$TMPDIR/topic_freq.*.log` | Expanded again on every poll. |
+| `glob` | `topic_freq.*.log` in `$ROS_TOPIC_STATS_OUTPUT_DIR`, else `$TMPDIR`, else `/tmp` | Expanded again on every poll. |
 | `poll_period_s` | `1.0` | How often the logs are read. |
 
 A text-format log is skipped with one warning per file.

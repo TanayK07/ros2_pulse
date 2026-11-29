@@ -179,6 +179,10 @@ else()
       # read the talker's rate on every distro, never missing (Humble) and never doubled.
       ament_add_pytest_test(integration_serialized_take test/integration/test_serialized_take.py
         TIMEOUT 180)
+      # ROS_TOPIC_STATS_OUTPUT_DIR: per-process logs in a directory of the caller's, OUTPUT_FILE
+      # still wins, a relative value is ignored with one warning.
+      ament_add_pytest_test(integration_output_dir test/integration/test_output_dir.py
+        TIMEOUT 60)
       # Output rotation: ROS_TOPIC_STATS_MAX_BYTES bounds the file (KNOWN_ISSUES #11).
       ament_add_pytest_test(integration_rotation test/integration/test_rotation.py
         TIMEOUT 120)

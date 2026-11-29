@@ -138,3 +138,26 @@ class TestBlankLines:
         p = tmp_path / "log"
         write(p, "# ts_ns=1 window_s=1.000\nTOPIC /a 1.0\n\n", "w")
         assert FileFollower(str(p)).poll() == ["# ts_ns=1 window_s=1.000", "TOPIC /a 1.0", ""]
+
+
+class TestDefaultLogPath:
+    # ROS_TOPIC_STATS_OUTPUT_DIR (probe 0.9.3) moves only the probe's logs; pulse-top
+    # must look there first, and ignore a relative value just as the probe does.
+    def test_output_dir_wins_over_tmpdir(self, tmp_path, monkeypatch):
+        from pulse_top.reader import default_log_path
+        out, tmp = tmp_path / "out", tmp_path / "tmp"
+        out.mkdir()
+        tmp.mkdir()
+        (out / "topic_freq.1.log").write_text("x\n")
+        (tmp / "topic_freq.2.log").write_text("y\n")
+        monkeypatch.setenv("ROS_TOPIC_STATS_OUTPUT_DIR", str(out))
+        monkeypatch.setenv("TMPDIR", str(tmp))
+        assert default_log_path() == str(out / "topic_freq.*.log")
+
+    def test_relative_output_dir_is_ignored(self, tmp_path, monkeypatch):
+        from pulse_top.reader import default_log_path
+        (tmp_path / "topic_freq.2.log").write_text("y\n")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ROS_TOPIC_STATS_OUTPUT_DIR", ".")
+        monkeypatch.setenv("TMPDIR", str(tmp_path))
+        assert default_log_path() == str(tmp_path / "topic_freq.*.log")
