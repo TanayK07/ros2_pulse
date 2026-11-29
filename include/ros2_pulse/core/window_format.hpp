@@ -142,6 +142,18 @@ auto endpointSideName(eEndpointSide side) -> const char*;
 /// inside arbitrary processes whose cwd is unknown.
 auto defaultOutputPath(long pid, const char* tmpdir = nullptr) -> std::string;
 
+/// @brief Per-process output path when `ROS_TOPIC_STATS_OUTPUT_FILE` is unset (since 0.9.3).
+///
+/// An absolute @p output_dir (`ROS_TOPIC_STATS_OUTPUT_DIR`) gives `<output_dir>/topic_freq.<pid>.log`,
+/// so a launcher can put each stack's probe logs in a directory of its own without moving every
+/// other temporary file of the stack (which pointing `TMPDIR` there does). Unset, empty or
+/// relative, it falls back to defaultOutputPath(@p pid, @p tmpdir); the probe warns once about a
+/// relative one. The directory is not created.
+auto outputPathFor(long pid, const char* output_dir, const char* tmpdir) -> std::string;
+
+/// True when @p output_dir is set but cannot be used (relative), so the caller can warn.
+auto outputDirIgnored(const char* output_dir) -> bool;
+
 }  // namespace ros2_pulse::core
 
 #endif  // ROS2_PULSE__CORE__WINDOW_FORMAT_HPP_

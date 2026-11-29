@@ -17,6 +17,7 @@ export ROS_TOPIC_STATS_FORMAT=jsonl
 | Variable | Default | Meaning |
 |---|---|---|
 | `ROS_TOPIC_STATS_OUTPUT_FILE` | `$TMPDIR/topic_freq.<pid>.log` | Where windows are appended. One file per process by default (`/tmp` when `TMPDIR` is unset). Set a path to share one file on purpose. |
+| `ROS_TOPIC_STATS_OUTPUT_DIR` | unset | An absolute directory for the per-process files when `ROS_TOPIC_STATS_OUTPUT_FILE` is unset: `<dir>/topic_freq.<pid>.log`. Moves only the probe's file, where `TMPDIR` moves every temporary file of the process. Not created; a relative value is ignored with one line on stderr. Since 0.9.3. |
 | `ROS_TOPIC_STATISTICS_PUBLISH_PERIOD` | `5.0` | Window length in seconds. |
 | `ROS_TOPIC_STATS_FORMAT` | `text` | `text` or `jsonl`. See [output formats](output.md). |
 | `ROS_TOPIC_STATS_EXPECTED` | unset | Path to an [expected-rate spec](alerting.md). Violations are written as warns. |

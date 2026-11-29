@@ -14,6 +14,8 @@
 #include "ros2_pulse/core/window_format.hpp"
 
 using ros2_pulse::core::defaultOutputPath;
+using ros2_pulse::core::outputDirIgnored;
+using ros2_pulse::core::outputPathFor;
 using ros2_pulse::core::formatWindow;
 using ros2_pulse::core::sTopicStat;
 
@@ -190,4 +192,26 @@ TEST(WindowFormat, DefaultOutputPathHonoursTmpdir) {
     EXPECT_EQ(defaultOutputPath(7, "relative/dir"), "/tmp/topic_freq.7.log");
     // Root itself: legal, and must not double the slash.
     EXPECT_EQ(defaultOutputPath(7, "/"), "/topic_freq.7.log");
+}
+
+// ROS_TOPIC_STATS_OUTPUT_DIR (0.9.3): a launcher gives each stack its own directory without
+// pointing TMPDIR there (which moves every other temporary file of the stack too).
+TEST(WindowFormat, OutputDirWinsOverTmpdir) {
+    EXPECT_EQ(outputPathFor(7, "/runs/stack-1", "/scratch"), "/runs/stack-1/topic_freq.7.log");
+    EXPECT_EQ(outputPathFor(7, "/runs/stack-1/", nullptr), "/runs/stack-1/topic_freq.7.log");
+    EXPECT_EQ(outputPathFor(7, "/", nullptr), "/topic_freq.7.log");
+    EXPECT_NE(outputPathFor(100, "/runs", nullptr), outputPathFor(101, "/runs", nullptr));
+}
+
+TEST(WindowFormat, OutputDirUnsetOrRelativeFallsBackToTmpdir) {
+    EXPECT_EQ(outputPathFor(7, nullptr, "/scratch"), "/scratch/topic_freq.7.log");
+    EXPECT_EQ(outputPathFor(7, "", "/scratch"), "/scratch/topic_freq.7.log");
+    EXPECT_EQ(outputPathFor(7, "runs/stack-1", "/scratch"), "/scratch/topic_freq.7.log");
+    EXPECT_EQ(outputPathFor(7, "runs/stack-1", nullptr), "/tmp/topic_freq.7.log");
+    // Only a set-but-relative value is worth a warning; unset and empty are the normal case.
+    EXPECT_TRUE(outputDirIgnored("runs/stack-1"));
+    EXPECT_TRUE(outputDirIgnored("./x"));
+    EXPECT_FALSE(outputDirIgnored(nullptr));
+    EXPECT_FALSE(outputDirIgnored(""));
+    EXPECT_FALSE(outputDirIgnored("/runs"));
 }

@@ -5,6 +5,14 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+- **`ROS_TOPIC_STATS_OUTPUT_DIR`.** An absolute directory for the per-process logs
+  (`<dir>/topic_freq.<pid>.log`) when `ROS_TOPIC_STATS_OUTPUT_FILE` is unset. Until now the way
+  to give each run its own directory was to point `TMPDIR` there, which also moves every other
+  temporary file of the processes the probe is preloaded into. It is not created, and a relative
+  value is ignored with one line on stderr, as a relative `TMPDIR` is. `ROS_TOPIC_STATS_OUTPUT_FILE`
+  still wins. pulse_bridge's default glob and pulse-top's default lookup look there first.
+
 ### Changed
 - **Lyrical is CI-tested.** It builds and runs the full test suite on the stock `ros:lyrical`
   image as a blocking lane, like Humble, Jazzy and Kilted. The LTTng coexistence test now finds

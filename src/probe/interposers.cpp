@@ -58,7 +58,8 @@
 
 namespace {
 
-using ros2_pulse::core::defaultOutputPath;
+using ros2_pulse::core::outputDirIgnored;
+using ros2_pulse::core::outputPathFor;
 using ros2_pulse::core::ProcessDomain;
 using ros2_pulse::core::parseRosDomainIdEnv;
 using ros2_pulse::core::eStatsFormat;
@@ -95,6 +96,8 @@ auto envFlag(const char* key) -> bool {
 // The two cases also differ in trust (see the open in flush()): the default lands in a
 // world-writable sticky directory with a predictable name, so its open refuses symlinks; an
 // explicit path is the operator's own and may legitimately be one (e.g. a link to another disk).
+// A ROS_TOPIC_STATS_OUTPUT_DIR path counts as default here: its file name is just as
+// predictable, and the directory may well be /tmp or another shared one.
 auto outputPathIsDefault() -> bool {
     const char* v = std::getenv("ROS_TOPIC_STATS_OUTPUT_FILE");
     return v == nullptr || *v == '\0';
@@ -105,7 +108,20 @@ auto resolveOutputPath() -> std::string {
     if (v && *v) {
         return std::string(v);
     }
-    return defaultOutputPath(static_cast<long>(::getpid()), std::getenv("TMPDIR"));
+    // ROS_TOPIC_STATS_OUTPUT_DIR (since 0.9.3) moves only the probe's per-process file, where
+    // TMPDIR would move every temporary file of the host too. A relative one is ignored like a
+    // relative TMPDIR, but the operator set it on purpose, so say so once. The flag survives
+    // fork(), so a forked child re-resolving its path here does not repeat the warning.
+    const char* dir = std::getenv("ROS_TOPIC_STATS_OUTPUT_DIR");
+    static bool warned_relative_dir = false;
+    if (outputDirIgnored(dir) && !warned_relative_dir) {
+        warned_relative_dir = true;
+        std::fprintf(stderr,
+                     "[ros2_pulse] ROS_TOPIC_STATS_OUTPUT_DIR '%s' is not an absolute path, "
+                     "ignored (writing under TMPDIR)\n",
+                     dir);
+    }
+    return outputPathFor(static_cast<long>(::getpid()), dir, std::getenv("TMPDIR"));
 }
 
 // Load the optional expected-rate spec (ROADMAP R1) named by ROS_TOPIC_STATS_EXPECTED. Runs in

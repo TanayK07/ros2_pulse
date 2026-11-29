@@ -13,7 +13,8 @@
 // Parameters
 //   files          string[]  explicit log paths to follow                       (default: none)
 //   glob           string    pattern re-expanded on every poll, so a probed process that starts
-//                            later is picked up               (default: $TMPDIR/topic_freq.*.log)
+//                            later is picked up (default: topic_freq.*.log in
+//                            $ROS_TOPIC_STATS_OUTPUT_DIR, else $TMPDIR, else /tmp)
 //   topic          string    where to publish                             (default: /statistics)
 //   unit           string    "ms": AVERAGE is the message period, the built-in convention;
 //                            "Hz": AVERAGE is the rate                            (default: ms)
@@ -99,8 +100,18 @@ using statistics_msgs::msg::StatisticDataPoint;
 using statistics_msgs::msg::StatisticDataType;
 
 auto defaultGlob() -> std::string {
+    // Where the probe writes by default: ROS_TOPIC_STATS_OUTPUT_DIR when absolute (since 0.9.3,
+    // the probe ignores a relative one), else TMPDIR, else /tmp.
+    const char* out = std::getenv("ROS_TOPIC_STATS_OUTPUT_DIR");
     const char* tmp = std::getenv("TMPDIR");
-    const std::string dir = (tmp != nullptr && *tmp != '\0') ? tmp : "/tmp";
+    std::string dir = "/tmp";
+    if (out != nullptr && out[0] == '/') {
+        dir = out;
+    } else if (tmp != nullptr && *tmp != '\0') {
+        dir = tmp;
+    }
+    while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+    if (dir == "/") dir.clear();
     return dir + "/topic_freq.*.log";
 }
 

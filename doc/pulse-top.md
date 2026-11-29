@@ -39,7 +39,7 @@ Debian and Ubuntu's own `python3-textual` (0.1.13 on 22.04 and 24.04) is too old
 ## Run
 
 ```bash
-pulse-top                               # every $TMPDIR/topic_freq.<pid>.log
+pulse-top                               # every topic_freq.<pid>.log in $ROS_TOPIC_STATS_OUTPUT_DIR or $TMPDIR
 pulse-top /path/to/shared.log           # one file
 pulse-top '/var/log/topic_freq.*.log'   # a quoted glob, re-read as processes start
 pulse-top --demo                        # a scripted demo graph, no robot needed
