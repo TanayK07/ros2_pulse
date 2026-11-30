@@ -5,6 +5,10 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-11-30
+
+The probe can write its per-process logs to a directory of their own (`ROS_TOPIC_STATS_OUTPUT_DIR`), and Lyrical is CI-tested. Counting is unchanged.
+
 ### Added
 - **`ROS_TOPIC_STATS_OUTPUT_DIR`.** An absolute directory for the per-process logs
   (`<dir>/topic_freq.<pid>.log`) when `ROS_TOPIC_STATS_OUTPUT_FILE` is unset. Until now the way
