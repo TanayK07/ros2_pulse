@@ -67,6 +67,19 @@ evidence() {
     echo "own exported functions called through the PLT: $self"
     objdump -d --no-show-raw-insn "$lib" 2>/dev/null \
         | grep -E 'call.*<ros_trace_agnocast_(publish|create_callable)(@plt)?>' | sed -n '1,6p' || true
+    # The calls publish_core makes (stripped library: bounds from the dynamic symbol table).
+    local row start size
+    row="$(readelf -sW --dyn-syms "$lib" | awk '$8 ~ /^_ZN8agnocast12publish_core/ && $2 !~ /^0+$/ {print $2, $3; exit}')"
+    if [ -n "$row" ]; then
+        start="0x${row%% *}"
+        size="${row##* }"
+        echo "publish_core at $start, $size bytes, calls:"
+        objdump -d --no-show-raw-insn --start-address="$start" \
+            --stop-address="$((start + size))" "$lib" 2>/dev/null \
+            | grep -E '\scall' | sed -E 's/^ *[0-9a-f]+:\s*//' | sed -n '1,40p' || true
+    fi
+    readelf -sW --dyn-syms "$lib" | grep -E 'ros_trace_agnocast_(publish|create_callable)( |$)|localalias' \
+        | sed -n '1,6p' || true
     local h="/opt/ros/${ROS_DISTRO:-}/include/tracetools/tracetools/tracetools.h"
     [ -f "$h" ] || h="/opt/ros/${ROS_DISTRO:-}/include/tracetools/tracetools.h"
     [ -f "$h" ] && grep -nE 'define (TRACETOOLS_)?TRACEPOINT\b|define TRACEPOINT\(' "$h" | sed -n '1,6p' || true
@@ -85,8 +98,8 @@ for sym in ros_trace_agnocast_publish ros_trace_agnocast_create_callable; do
         echo "interposable: $line"
     fi
 done
+evidence  # printed on success too, so the two distros' builds can be compared
 if [ "$bad" -ne 0 ]; then
-    evidence
     fail "$lib calls its own agnocast tracepoints directly: LD_PRELOAD cannot see agnocast \
 publishes / callback deliveries from this build"
 fi
