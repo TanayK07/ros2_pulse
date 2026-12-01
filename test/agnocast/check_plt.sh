@@ -84,7 +84,12 @@ evidence() {
         | sed -n '1,6p' || true
     local h="/opt/ros/${ROS_DISTRO:-}/include/tracetools/tracetools/tracetools.h"
     [ -f "$h" ] || h="/opt/ros/${ROS_DISTRO:-}/include/tracetools/tracetools.h"
-    [ -f "$h" ] && grep -nE 'define (TRACETOOLS_)?TRACEPOINT\b|define TRACEPOINT\(' "$h" | sed -n '1,6p' || true
+    if [ -f "$h" ]; then
+        # The TRACEPOINT macro agnocast's sources use, with its surrounding conditionals.
+        local first
+        first="$(grep -nE '^\s*#\s*(if|ifdef|ifndef)' "$h" | sed -n '1p' | cut -d: -f1)"
+        sed -n "${first:-1},\$p" "$h" | grep -nE '^\s*#|TRACEPOINT|ros_trace_' | sed -n '1,80p' || true
+    fi
     echo "--- end evidence ---"
 }
 
