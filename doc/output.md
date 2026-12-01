@@ -27,6 +27,7 @@ WARN NODE /lidar_driver missing
 | `RECV <topic> inter= intra=` | Callback rate in this process, split by transport. This is where intra-process traffic shows up on every distro. |
 | `JITTER <topic> pub\|recv max_dt_ms=` | Largest gap between two messages in the window. With `ROS_TOPIC_STATS_JITTER=1` or a `max_gap_ms` rule. |
 | `LOAN <topic> pub\|recv hz=` | The part of the rate that used middleware loaned messages. A subset of the total, absent when zero. |
+| `AGNOCAST <topic> pub\|recv hz=` | The part of the inter-process rate that went through [agnocast](https://github.com/autowarefoundation/agnocast). A subset of the total, absent when zero. Since 0.10.0. |
 | `EP <topic> <side> id= node= inter= intra=` | One line per publisher or subscription, with `ROS_TOPIC_STATS_ENDPOINTS=1`. Since 0.7.0. |
 | `NODE <name>` | A node whose own publishers or subscriptions carried traffic recently. |
 | `WARN ...` | An [expected-rate](alerting.md) violation. |
@@ -72,6 +73,9 @@ Rules a consumer can rely on:
   header's `domain_id=`.
 - **`"partial": true`** marks the first window after attach and the last one written at exit.
   Their rates are logged but never judged against the spec.
+- **`pub_agnocast_hz` / `recv_agnocast_hz`** (topics) and **`agnocast_hz`** (endpoints), since
+  0.10.0: the agnocast share of `pub_inter_hz` / `recv_inter_hz`, absent when zero, like the
+  `*_loaned_hz` keys.
 - **`warns[].kind`** is `topic_rate`, `topic_gap` or `node_missing`, with the numbers as JSON
   numbers. An unbounded `max_hz` is left out, since JSON has no infinity.
 - Since 0.7.0, with gap tracking on, receive sides also carry `recv_min_dt_ms`,

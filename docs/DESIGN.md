@@ -258,6 +258,67 @@ as the loaned wrappers: opaque pointers, every argument forwarded verbatim, noth
 dereferenced, the `RTLD_NEXT` then `RTLD_NOLOAD` lookup, warn once and return `RCL_RET_ERROR` if
 the real function cannot be found, exported by exact name.
 
+## agnocast: its own tracepoints
+
+[agnocast](https://github.com/autowarefoundation/agnocast) is zero-copy IPC for rclcpp: a
+publisher borrows a message in shared memory managed by agnocast's kernel module and hands its
+address to the subscribers. None of it goes through rcl or the rmw, so no rcl, rmw or rclcpp
+tracepoint fires for an agnocast message, and before this the probe saw none of that traffic.
+
+libagnocast.so has tracepoints of its own, `ros_trace_agnocast_*`
+(`agnocast_tracepoint_wrapper.c`), exported C functions with the same shape as tracetools' and
+kept stable for CARET. The probe interposes six of them, matched by name through the existing
+`ros_trace_*` export glob:
+
+| hook | called from | probe |
+|---|---|---|
+| `agnocast_node_init(node, name, ns)` | agnocast::Node ctor | names the node (`onNodeInit`) |
+| `agnocast_publisher_init(pub, node, topic, depth)` | Publisher ctor (header) | binds the publisher (`onPublisherInit`) |
+| `agnocast_subscription_init(sub, node, cb, cbg, sym, topic, depth, id)` | Subscription / TakeSubscription ctor (header) | binds the subscription, and `id` (pid << 32, callback_info_id) to it; a TakeSubscription passes 0 |
+| `agnocast_publish(pub, entry_id)` | `publish_core`, inside libagnocast | one publish |
+| `agnocast_create_callable(callable, entry_id, id)` | callback receive loop, inside libagnocast | one delivery to the callback subscription named by `id` |
+| `agnocast_take(sub, message, entry_id)` | `TakeSubscription::take` (header) | one receive when `message` is non-null and `entry_id` differs from the previous take's |
+
+An rclcpp::Node passes its rcl node handle as `node`, which `rcl_node_init` already named; an
+agnocast::Node passes its own base address, named by `agnocast_node_init`. `create_callable`'s
+`callable` is a per-message stack address, so the subscription is found through `id`.
+`take(allow_same_message=true)` returns the newest message again while nothing newer arrived,
+which the entry id check keeps from counting twice.
+
+**Reporting.** An agnocast message crossed a process boundary, through shared memory instead of
+DDS, so it is counted into the inter totals (`TOPIC`, `RECV inter=`, `pub_inter_hz`,
+`recv_inter_hz`, an endpoint's `inter`), which keeps every existing reader, rate spec and
+pulse_bridge working on agnocast topics unchanged. The agnocast share is reported the way loans
+are: an additive `AGNOCAST <topic> pub|recv hz=` text line, `pub_agnocast_hz` /
+`recv_agnocast_hz` jsonl keys and `agnocast_hz` on an endpoint, all absent when zero, so a log
+without agnocast stays byte-identical. agnocast's ROS 2 bridge republishes onto plain ROS 2
+through a separate rclcpp publisher (or subscribes through a separate rclcpp subscription); that
+is its own endpoint, counted by the rcl hooks, so a message is counted once per endpoint that
+handled it, never twice on one.
+
+**Interposability.** The init and take hooks are called from agnocast's header templates, i.e.
+from the user's binary, which reaches them through its own PLT exactly like an rclcpp
+tracepoint. `publish` and `create_callable` are called from inside libagnocast.so. A preloaded
+definition wins there only if the library calls its own exported function through a PLT or GOT
+relocation; a library linked `-Bsymbolic` or `-Bsymbolic-functions` binds those calls at link
+time and the probe would see agnocast inits and takes but no publishes or callback deliveries.
+agnocast's CMake sets neither, and the `agnocast` workflow checks the build farm's
+`ros-<distro>-agnocastlib` deb on every run (`test/agnocast/check_plt.sh`: exported hooks, no
+`DT_SYMBOLIC`, a `JUMP_SLOT` / `GLOB_DAT` relocation for both).
+
+**Limits.**
+- A libagnocast built with `TRACETOOLS_DISABLED` makes none of these calls; nothing to count.
+- `create_callable` is kept by agnocast for CARET ("retained ... to ensure that CARET can be
+  used"); if it is ever removed, callback deliveries need another hook (`callable_start` carries
+  only the stack address).
+- agnocast has no destroy tracepoint and does not go through `rcl_*_fini`, so a destroyed
+  agnocast publisher or subscription is not retired; its address being reused by a new endpoint
+  re-homes it as usual.
+- Tests: no runner can move a real agnocast message without the kernel module, so
+  `test_agnocast.cpp` drives the registry and `test_agnocast_hooks.py` replays agnocast's calls
+  into the built probe. The `agnocast` workflow also records whether a hosted runner can load
+  the module.
+
 ## Core (`core/`, no ROS dependency)
 
 - `TopicRegistry`: owns one `sEndpointCounter{atomic inter, intra, loaned, gap}` per publisher

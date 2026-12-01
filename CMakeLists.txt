@@ -190,6 +190,9 @@ else()
       # wrappers may be exported (KNOWN_ISSUES #14).
       ament_add_pytest_test(integration_symbols test/integration/test_symbols.py
         TIMEOUT 60)
+      # agnocast hooks: the calls libagnocast makes, replayed into the built probe (no kmod).
+      ament_add_pytest_test(integration_agnocast_hooks test/integration/test_agnocast_hooks.py
+        TIMEOUT 60)
       # Loaned messages (rclcpp#3153 follow-up): Fast DDS data sharing -> LOAN lines on both
       # sides and a publish total on Humble; same code without the profile -> zero loans.
       ament_add_pytest_test(integration_loaned test/integration/test_loaned.py

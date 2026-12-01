@@ -509,6 +509,7 @@ auto TopicRegistry::bindEndpoint(const void* handle, const char* topic, const vo
         ep->seen = false;
         ep->last_ns.store(0, std::memory_order_relaxed);
         ep->max_dt_ns.store(0, std::memory_order_relaxed);
+        ep->agnocast_last_entry.store(INT64_MIN, std::memory_order_relaxed);
         resetDistributions(ep);
     }
     ep->id = m_next_endpoint_id++;
@@ -778,6 +779,112 @@ void TopicRegistry::onLoanedTake(const void* sub_handle) {
     }
 }
 
+namespace {
+// agnocast ids are uint64 (pid << 32 | callback_info_id); the hot-path cache and the map are
+// keyed by address-sized values. Every Linux target agnocast supports is LP64.
+static_assert(sizeof(void*) >= sizeof(uint64_t), "agnocast callback ids must fit a pointer");
+inline auto agnocastKey(uint64_t id) -> const void* {
+    return reinterpret_cast<const void*>(static_cast<uintptr_t>(id));
+}
+// One agnocast message on @p ep: the inter total (it crossed a process boundary through shared
+// memory, like a DDS delivery) plus the agnocast subset.
+inline void countAgnocast(sEndpointCounter* ep, bool gap) {
+    countArrival(ep, /*is_intra_process=*/false, gap);
+    ep->agnocast.fetch_add(1, std::memory_order_relaxed);
+}
+}  // namespace
+
+void TopicRegistry::onAgnocastSubscriptionInit(const void* sub_handle, const void* node_handle,
+                                               const char* topic,
+                                               uint64_t pid_callback_info_id) {
+    if (sub_handle == nullptr || topic == nullptr) {
+        return;
+    }
+    std::unique_lock<std::shared_mutex> lock(m_mu);
+    sEndpointCounter* ep = bindEndpoint(sub_handle, topic, node_handle, eEndpointSide::kRecv);
+    // An agnocast object is never an rcl subscription: drop a stale rcl verdict a recycled
+    // address may still carry, so the rcl-only take paths can never claim it.
+    m_subhandle_rclcpp.erase(sub_handle);
+    if (pid_callback_info_id != 0) {
+        m_agnocast_cb_to_counter[agnocastKey(pid_callback_info_id)] = ep;
+        m_agnocast_take_to_counter.erase(sub_handle);
+    } else {
+        m_agnocast_take_to_counter[sub_handle] = ep;
+    }
+    // Every thread's cached agnocast verdict re-resolves (a re-homed endpoint was reset to
+    // unproven by bindEndpoint and must be proven again by its next delivery).
+    m_sub_epoch.fetch_add(1, std::memory_order_relaxed);
+}
+
+void TopicRegistry::onAgnocastPublish(const void* pub_handle) {
+    if (pub_handle == nullptr) {
+        return;
+    }
+    sEndpointCounter* c = lookupHandle(pub_handle, eEndpointSide::kPub);
+    if (c != nullptr) {
+        countAgnocast(c, m_gap_tracking.load(std::memory_order_relaxed));
+    }
+}
+
+auto TopicRegistry::lookupAgnocastRecv(
+    const void* key, eTlsKind kind,
+    const std::unordered_map<const void*, sEndpointCounter*>& map) -> sEndpointCounter* {
+    // Same shape as onSerializedTake: tag read BEFORE the lookup, so an init racing with this
+    // delivery leaves what we cache already stale; misses are cached as kTakeUnknownHandle.
+    const uint64_t tag = epochTag(kind);
+    sTlsSlot& slot = tlsSlotFor(key);
+    if (slot.id == tag && slot.key == key) {
+        return slot.ctr == kTakeUnknownHandle ? nullptr : slot.ctr;
+    }
+    sEndpointCounter* ctr = kTakeUnknownHandle;
+    bool prove_endpoint = false;
+    {
+        std::shared_lock<std::shared_mutex> lock(m_mu);
+        m_shared_lock_lookups.fetch_add(1, std::memory_order_relaxed);
+        auto it = map.find(key);
+        if (it != map.end()) {
+            ctr = it->second;
+            prove_endpoint = !ctr->seen;
+        }
+    }
+    if (prove_endpoint) {
+        // First delivery: a later stall reads RECV 0.0 (KNOWN_ISSUES #12). Cold, once per
+        // subscription.
+        std::unique_lock<std::shared_mutex> lock(m_mu);
+        markSeen(ctr);
+    }
+    slot = {tag, key, ctr};
+    return ctr == kTakeUnknownHandle ? nullptr : ctr;
+}
+
+void TopicRegistry::onAgnocastCallable(uint64_t pid_callback_info_id) {
+    if (pid_callback_info_id == 0) {
+        return;
+    }
+    sEndpointCounter* c = lookupAgnocastRecv(agnocastKey(pid_callback_info_id), kTlsAgnocastCb,
+                                             m_agnocast_cb_to_counter);
+    if (c != nullptr) {
+        countAgnocast(c, m_gap_tracking.load(std::memory_order_relaxed));
+    }
+}
+
+void TopicRegistry::onAgnocastTake(const void* sub_handle, int64_t entry_id) {
+    if (sub_handle == nullptr) {
+        return;
+    }
+    sEndpointCounter* c =
+        lookupAgnocastRecv(sub_handle, kTlsAgnocastTake, m_agnocast_take_to_counter);
+    if (c == nullptr) {
+        return;
+    }
+    // take(allow_same_message=true) returns the newest entry again while nothing newer arrived;
+    // that is one message, not a new receive. exchange: concurrent takes of one entry count once.
+    if (c->agnocast_last_entry.exchange(entry_id, std::memory_order_relaxed) == entry_id) {
+        return;
+    }
+    countAgnocast(c, m_gap_tracking.load(std::memory_order_relaxed));
+}
+
 void TopicRegistry::onCallbackStart(const void* callback, bool is_intra_process) {
     if (callback == nullptr) {
         return;
@@ -992,6 +1099,7 @@ auto TopicRegistry::snapshotWindow(double window_s, bool fold_open_gap) -> sWind
             const uint64_t in = ep->inter.exchange(0, std::memory_order_relaxed);
             const uint64_t ix = ep->intra.exchange(0, std::memory_order_relaxed);
             const uint64_t lo = ep->loaned.exchange(0, std::memory_order_relaxed);
+            const uint64_t ag = ep->agnocast.exchange(0, std::memory_order_relaxed);
             // Gap accumulators drain here too, for the same reason the counts do: a filtered
             // topic is not REPORTED, but its per-window state must still be reset or it ratchets
             // upward for the process lifetime and the first window after any filter change would
@@ -1004,10 +1112,12 @@ auto TopicRegistry::snapshotWindow(double window_s, bool fold_open_gap) -> sWind
                 s.pub_inter_count += in;
                 s.pub_intra_count += ix;
                 s.pub_loaned_count += lo;
+                s.pub_agnocast_count += ag;
             } else {
                 s.recv_inter_count += in;
                 s.recv_intra_count += ix;
                 s.recv_loaned_count += lo;
+                s.recv_agnocast_count += ag;
             }
             if (ep->retired) {
                 retired.push_back(ep);
@@ -1032,6 +1142,8 @@ auto TopicRegistry::snapshotWindow(double window_s, bool fold_open_gap) -> sWind
             e.inter_hz = static_cast<double>(in) / w;
             e.intra_hz = static_cast<double>(ix) / w;
             e.loaned_hz = static_cast<double>(lo) / w;
+            e.agnocast_count = ag;
+            e.agnocast_hz = static_cast<double>(ag) / w;
             e.endpoint_seen = ep->seen && !ep->retired;
             e.has_max_dt = has_dt && !ep->retired;
             e.max_dt_ms = e.has_max_dt ? dt_ms : 0.0;
@@ -1063,6 +1175,8 @@ auto TopicRegistry::snapshotWindow(double window_s, bool fold_open_gap) -> sWind
         s.recv_intra_hz = static_cast<double>(s.recv_intra_count) / w;
         s.pub_loaned_hz = static_cast<double>(s.pub_loaned_count) / w;
         s.recv_loaned_hz = static_cast<double>(s.recv_loaned_count) / w;
+        s.pub_agnocast_hz = static_cast<double>(s.pub_agnocast_count) / w;
+        s.recv_agnocast_hz = static_cast<double>(s.recv_agnocast_count) / w;
         s.recv_endpoint_seen = t->recv_endpoint_seen;
         s.has_pub_max_dt = has_pub_gap;
         s.pub_max_dt_ms = pub_gap_ms;

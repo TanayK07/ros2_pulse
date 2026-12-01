@@ -5,6 +5,21 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+- **agnocast traffic is counted.** [agnocast](https://github.com/autowarefoundation/agnocast)
+  moves messages through shared memory and never reaches rcl, so its publishes and deliveries
+  were invisible. libagnocast.so has its own `ros_trace_agnocast_*` tracepoints, and the probe
+  now interposes them: publisher and subscription init, publish, delivery to a callback
+  subscription, and `TakeSubscription::take` (a re-take of the same message is not counted
+  again). agnocast messages count into the inter rates, so `TOPIC` / `RECV` and every existing
+  reader and rate spec cover agnocast topics, and the agnocast share is reported like loans: an
+  `AGNOCAST <topic> pub|recv hz=` line, `pub_agnocast_hz` / `recv_agnocast_hz` jsonl keys and
+  `agnocast_hz` per endpoint, absent when zero. pulse-top and pulse-check read them.
+- **`agnocast` workflow.** Checks that the build farm's `ros-<distro>-agnocastlib` (Humble,
+  Jazzy) calls its publish and callback-delivery tracepoints through its PLT, which is what makes
+  them interposable from inside the library, and records whether a hosted runner can load the
+  agnocast kernel module.
+
 ## [0.9.3] - 2026-11-30
 
 The probe can write its per-process logs to a directory of their own (`ROS_TOPIC_STATS_OUTPUT_DIR`), and Lyrical is CI-tested. Counting is unchanged.

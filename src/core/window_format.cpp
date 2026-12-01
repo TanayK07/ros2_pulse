@@ -94,6 +94,15 @@ auto formatWindow(const std::vector<sTopicStat>& stats, const std::vector<std::s
             out += sprintfStr("%.6f", s.pub_loaned_hz);
             out += '\n';
         }
+        // agnocast subset of the publish total, the same additive shape as LOAN and absent when
+        // no agnocast publish happened, so every agnocast-free log stays byte-identical.
+        if (s.pub_agnocast_count > 0) {
+            out += "AGNOCAST ";
+            out += s.topic;
+            out += " pub hz=";
+            out += sprintfStr("%.6f", s.pub_agnocast_hz);
+            out += '\n';
+        }
         // Additive receive-side line incl. intra-process, independent of the publish counter so
         // a same-process pub+sub is not double-counted. Proven receive endpoints emit an
         // explicit zero line when idle, stall visibility (KNOWN_ISSUES #12).
@@ -118,6 +127,13 @@ auto formatWindow(const std::vector<sTopicStat>& stats, const std::vector<std::s
             out += s.topic;
             out += " recv hz=";
             out += sprintfStr("%.6f", s.recv_loaned_hz);
+            out += '\n';
+        }
+        if (s.recv_agnocast_count > 0) {
+            out += "AGNOCAST ";
+            out += s.topic;
+            out += " recv hz=";
+            out += sprintfStr("%.6f", s.recv_agnocast_hz);
             out += '\n';
         }
     }
@@ -166,6 +182,10 @@ auto formatWindow(const std::vector<sTopicStat>& stats, const std::vector<std::s
             if (e.loaned_count > 0) {
                 out += " loaned_hz=";
                 out += sprintfStr("%.6f", e.loaned_hz);
+            }
+            if (e.agnocast_count > 0) {
+                out += " agnocast_hz=";
+                out += sprintfStr("%.6f", e.agnocast_hz);
             }
             out += '\n';
         }
@@ -330,6 +350,16 @@ auto formatWindowJsonl(const std::vector<sTopicStat>& stats, const std::vector<s
             out += ",\"recv_loaned_hz\":";
             out += sprintfStr("%.6f", s.recv_loaned_hz);
         }
+        // agnocast subsets: absent when zero, like the text AGNOCAST lines. A subset of
+        // pub_inter_hz / recv_inter_hz, never added to them.
+        if (s.pub_agnocast_count > 0) {
+            out += ",\"pub_agnocast_hz\":";
+            out += sprintfStr("%.6f", s.pub_agnocast_hz);
+        }
+        if (s.recv_agnocast_count > 0) {
+            out += ",\"recv_agnocast_hz\":";
+            out += sprintfStr("%.6f", s.recv_agnocast_hz);
+        }
         out += '}';
     }
 
@@ -454,6 +484,10 @@ auto formatWindowJsonl(const std::vector<sTopicStat>& stats, const std::vector<s
             if (e.loaned_count > 0) {
                 out += ",\"loaned_hz\":";
                 out += sprintfStr("%.6f", e.loaned_hz);
+            }
+            if (e.agnocast_count > 0) {
+                out += ",\"agnocast_hz\":";
+                out += sprintfStr("%.6f", e.agnocast_hz);
             }
             out += '}';
         }

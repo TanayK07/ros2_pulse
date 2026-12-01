@@ -43,6 +43,10 @@ class TopicWindow:
     # Absent (None) when the window saw no loan, never 0.0.
     pub_loaned_hz: float | None = None
     recv_loaned_hz: float | None = None
+    # agnocast (zero-copy IPC) subsets of the publish / receive inter totals. Absent (None)
+    # when the window saw no agnocast traffic, never 0.0.
+    pub_agnocast_hz: float | None = None
+    recv_agnocast_hz: float | None = None
 
 
 @dataclass
@@ -59,6 +63,7 @@ class EndpointWindow:
     intra_hz: float = 0.0
     max_dt_ms: float | None = None
     loaned_hz: float | None = None
+    agnocast_hz: float | None = None
 
 
 @dataclass
@@ -146,6 +151,8 @@ def parse_jsonl_line(line: str) -> Window | None:
                 recv_max_dt_ms=t.get("recv_max_dt_ms"),
                 pub_loaned_hz=t.get("pub_loaned_hz"),
                 recv_loaned_hz=t.get("recv_loaned_hz"),
+                pub_agnocast_hz=t.get("pub_agnocast_hz"),
+                recv_agnocast_hz=t.get("recv_agnocast_hz"),
             )
             for t in rec.get("topics", [])
         ]
@@ -192,6 +199,7 @@ def _jsonl_endpoints(raw: Any) -> list[EndpointWindow]:
                 intra_hz=float(e.get("intra_hz", 0.0)),
                 max_dt_ms=_opt_float(e.get("max_dt_ms")),
                 loaned_hz=_opt_float(e.get("loaned_hz")),
+                agnocast_hz=_opt_float(e.get("agnocast_hz")),
             ))
         except (ValueError, TypeError, OverflowError):
             continue
@@ -229,7 +237,7 @@ def _kv(fields: list[str]) -> dict[str, str]:
 
 
 # Line kinds of the text format (src/core/window_format.cpp, rate_spec.cpp renderWarnLine).
-_TEXT_KINDS = ("TOPIC", "PUB", "RECV", "JITTER", "LOAN", "NODE", "WARN", "EP")
+_TEXT_KINDS = ("TOPIC", "PUB", "RECV", "JITTER", "LOAN", "AGNOCAST", "NODE", "WARN", "EP")
 
 
 class _TextBlock:
@@ -275,6 +283,9 @@ class _TextBlock:
         elif kind == "LOAN" and len(parts) == 4 and parts[2] in ("pub", "recv"):
             hz = float(_kv(parts[3:])["hz"])
             setattr(self.topic(parts[1]), f"{parts[2]}_loaned_hz", hz)
+        elif kind == "AGNOCAST" and len(parts) == 4 and parts[2] in ("pub", "recv"):
+            hz = float(_kv(parts[3:])["hz"])
+            setattr(self.topic(parts[1]), f"{parts[2]}_agnocast_hz", hz)
         elif kind == "NODE" and len(parts) == 2:
             self.nodes.append(parts[1])
         elif kind == "EP" and len(parts) >= 4 and parts[2] in ("pub", "recv"):
@@ -283,7 +294,8 @@ class _TextBlock:
                 topic=parts[1], side=parts[2], id=int(kv.get("id", "0")), node=kv.get("node"),
                 inter_hz=float(kv["inter"]), intra_hz=float(kv["intra"]),
                 max_dt_ms=float(kv["max_dt_ms"]) if "max_dt_ms" in kv else None,
-                loaned_hz=float(kv["loaned_hz"]) if "loaned_hz" in kv else None))
+                loaned_hz=float(kv["loaned_hz"]) if "loaned_hz" in kv else None,
+                agnocast_hz=float(kv["agnocast_hz"]) if "agnocast_hz" in kv else None))
         elif kind == "WARN":
             w = self._warn(parts)
             if w is not None:

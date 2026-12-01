@@ -300,6 +300,10 @@ auto parseTopicObject(sCursor& c, sLogWindow& win) -> bool {
                 if (!parseJsonNumber(c, tmp.pub_loaned_hz)) return false;
             } else if (key == "recv_loaned_hz") {
                 if (!parseJsonNumber(c, tmp.recv_loaned_hz)) return false;
+            } else if (key == "pub_agnocast_hz") {
+                if (!parseJsonNumber(c, tmp.pub_agnocast_hz)) return false;
+            } else if (key == "recv_agnocast_hz") {
+                if (!parseJsonNumber(c, tmp.recv_agnocast_hz)) return false;
             } else if (!skipJsonValue(c)) {
                 return false;
             }
@@ -378,6 +382,8 @@ auto parseEndpointObject(sCursor& c, sLogWindow& win) -> bool {
                 e.has_max_dt = true;
             } else if (key == "loaned_hz") {
                 if (!parseJsonNumber(c, e.loaned_hz)) return false;
+            } else if (key == "agnocast_hz") {
+                if (!parseJsonNumber(c, e.agnocast_hz)) return false;
             } else if (key == "avg_dt_ms") {
                 if (!parseJsonNumber(c, e.recv_dt.mean_ms)) return false;
                 e.has_recv_dt = true;
@@ -516,7 +522,7 @@ auto parseEpLine(const std::string& line, sEndpointStat& e) -> bool {
             continue;
         }
         if (key != "id" && key != "inter" && key != "intra" && key != "max_dt_ms" &&
-            key != "loaned_hz") {
+            key != "loaned_hz" && key != "agnocast_hz") {
             continue;
         }
         const auto res = std::from_chars(b, end, d);
@@ -533,6 +539,8 @@ auto parseEpLine(const std::string& line, sEndpointStat& e) -> bool {
         } else if (key == "max_dt_ms") {
             e.max_dt_ms = d;
             e.has_max_dt = true;
+        } else if (key == "agnocast_hz") {
+            e.agnocast_hz = d;
         } else {
             e.loaned_hz = d;
         }
@@ -757,6 +765,10 @@ auto parseLog(const std::string& text) -> std::vector<sLogWindow> {
             statFor(*cur, name).pub_loaned_hz = a;
         } else if (std::sscanf(line.c_str(), "LOAN %511s recv hz=%lf", name, &a) == 2) {
             statFor(*cur, name).recv_loaned_hz = a;
+        } else if (std::sscanf(line.c_str(), "AGNOCAST %511s pub hz=%lf", name, &a) == 2) {
+            statFor(*cur, name).pub_agnocast_hz = a;
+        } else if (std::sscanf(line.c_str(), "AGNOCAST %511s recv hz=%lf", name, &a) == 2) {
+            statFor(*cur, name).recv_agnocast_hz = a;
         } else if (std::sscanf(line.c_str(), "NODE %511s", name) == 1) {
             cur->nodes.emplace_back(name);
         } else if (line.compare(0, 3, "EP ") == 0) {

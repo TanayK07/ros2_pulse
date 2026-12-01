@@ -95,6 +95,14 @@ struct sEndpointCounter {
     std::atomic<uint64_t> inter{0};
     std::atomic<uint64_t> intra{0};
     std::atomic<uint64_t> loaned{0};
+    // agnocast (zero-copy shared-memory IPC, autowarefoundation/agnocast) subset of inter: an
+    // agnocast publish or delivery counts into inter AND here. Only agnocast endpoints (bound by
+    // the ros_trace_agnocast_*_init hooks) ever see it.
+    std::atomic<uint64_t> agnocast{0};
+    // Receive side, agnocast TakeSubscription: the entry id of the last message taken, so a
+    // take(allow_same_message=true) that hands back the same message again is not a new receive.
+    // INT64_MIN means "nothing taken yet".
+    std::atomic<int64_t> agnocast_last_entry{INT64_MIN};
 
     // This handle's own gap accumulator (ROADMAP R5), same contract as sTopicCounter's pairs.
     std::atomic<uint64_t> last_ns{0};
@@ -172,6 +180,12 @@ struct sTopicStat {
     uint64_t recv_loaned_count{0};
     double pub_loaned_hz{0.0};
     double recv_loaned_hz{0.0};
+    // agnocast subsets of the publish / receive inter totals (zero when no agnocast endpoint
+    // carried traffic, and then absent from both output formats).
+    uint64_t pub_agnocast_count{0};
+    uint64_t recv_agnocast_count{0};
+    double pub_agnocast_hz{0.0};
+    double recv_agnocast_hz{0.0};
     // A subscription for this topic has delivered at least once, emit RECV even at zero so a
     // dead upstream reads 0.0 instead of vanishing (KNOWN_ISSUES #12).
     bool recv_endpoint_seen{false};
@@ -208,9 +222,11 @@ struct sEndpointStat {
     uint64_t inter_count{0};
     uint64_t intra_count{0};
     uint64_t loaned_count{0};
+    uint64_t agnocast_count{0};
     double inter_hz{0.0};
     double intra_hz{0.0};
     double loaned_hz{0.0};
+    double agnocast_hz{0.0};
     // Receive side: delivered at least once, so a stalled proven endpoint keeps reporting 0.0.
     bool endpoint_seen{false};
     // This handle's own largest inter-arrival gap this window (R5), valid only when has_max_dt.
@@ -323,6 +339,27 @@ public:
     /// subscription handle rcl_subscription_init carried. Counts the loaned subset only; the
     /// receive total stays the callback_start count, which the loaned callback also fires.
     void onLoanedTake(const void* sub_handle);
+
+    // --- agnocast (zero-copy IPC that bypasses rcl; its own ros_trace_agnocast_* hooks) ---
+    // agnocast publisher and node init carry the same shapes as rcl's, so the probe feeds them
+    // to onPublisherInit / onNodeInit. A publisher's node handle is the rcl node handle for an
+    // rclcpp::Node, or the agnocast::Node's own base address (named by agnocast_node_init).
+
+    /// An agnocast subscription object at @p sub_handle on @p topic. @p pid_callback_info_id is
+    /// the id agnocast_create_callable carries for each delivery to this subscription's
+    /// callback; 0 for a TakeSubscription (counted at onAgnocastTake instead).
+    void onAgnocastSubscriptionInit(const void* sub_handle, const void* node_handle,
+                                    const char* topic, uint64_t pid_callback_info_id);
+    /// One agnocast publish on the publisher object @p pub_handle (agnocast_publish). Counts
+    /// into the publish inter total and its agnocast subset. Unknown handles are ignored.
+    void onAgnocastPublish(const void* pub_handle);
+    /// One message handed to an agnocast callback subscription (agnocast_create_callable fires
+    /// once per message, before the callback runs). Unknown ids are ignored.
+    void onAgnocastCallable(uint64_t pid_callback_info_id);
+    /// A successful agnocast TakeSubscription::take (non-null message) of entry @p entry_id. A
+    /// take that returns the entry the previous take returned (allow_same_message) is not
+    /// counted again.
+    void onAgnocastTake(const void* sub_handle, int64_t entry_id);
 
     /// Enable per-endpoint inter-arrival gap tracking (ROADMAP R5). Off by default: it costs one
     /// clock read per message (~21 ns, vs ~0.3 ns for the counting path alone), so it is opt-in
@@ -445,6 +482,8 @@ private:
         kTlsCallback = 2,
         kTlsRmw = 3,
         kTlsSerialized = 4,  // rcl subscription handle, serialized-take verdict (needs the epoch)
+        kTlsAgnocastCb = 5,    // agnocast pid_callback_info_id (as a key), needs the epoch
+        kTlsAgnocastTake = 6,  // agnocast take subscription object, needs the epoch
     };
     auto tlsTag(eTlsKind kind, uint32_t epoch) const -> uint64_t {
         return (m_id << 35) | (static_cast<uint64_t>(kind) << 32) | epoch;
@@ -452,6 +491,13 @@ private:
     auto epochTag(eTlsKind kind) const -> uint64_t {
         return tlsTag(kind, m_sub_epoch.load(std::memory_order_relaxed));
     }
+
+    // Shared shape of the two agnocast receive paths: TLS hit, or a shared-lock lookup of
+    // @p key in @p map (proving the endpoint on its first delivery), cached under @p kind.
+    // nullptr when the key is unknown.
+    auto lookupAgnocastRecv(const void* key, eTlsKind kind,
+                            const std::unordered_map<const void*, sEndpointCounter*>& map)
+        -> sEndpointCounter*;
 
     // Shared hot path for both publish transports: TLS-cache hit or shared-lock lookup on
     // m_pub_to_counter, then bump the inter or intra publish bucket.
@@ -494,6 +540,11 @@ private:
     // take-layer receive resolution (rmw_take carries only the rmw handle)
     std::unordered_map<const void*, const void*> m_rmwsub_to_subhandle;  // rmw sub -> rcl sub
     std::unordered_map<const void*, bool> m_subhandle_rclcpp;            // rcl sub -> rclcpp-owned
+    // agnocast receive resolution: pid_callback_info_id (stored as a key) -> endpoint for
+    // callback subscriptions, agnocast subscription object -> endpoint for take subscriptions.
+    // Kept apart from m_subhandle_to_counter's rcl-only verdict paths on purpose.
+    std::unordered_map<const void*, sEndpointCounter*> m_agnocast_cb_to_counter;
+    std::unordered_map<const void*, sEndpointCounter*> m_agnocast_take_to_counter;
     // Bumped (under the write lock) by every subscription init / ownership change and every
     // callback_added; part of the take-path and callback-path TLS tags, so a recycled rmw handle,
     // a late ownership mark or a re-registered callback is never served a stale cached verdict.
