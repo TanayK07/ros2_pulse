@@ -695,9 +695,10 @@ ROS2_PULSE_EXPORT void ros_trace_callback_start(const void* callback, bool is_in
 // reaches by symbol. The init and take calls are compiled into the USER's binary (agnocast's
 // header templates), so they bind through its PLT to us like any rclcpp tracepoint. publish and
 // create_callable are called from inside libagnocast.so (publish_core, the callback receive
-// loop), so they reach us only when that library calls its own exported functions through its
-// PLT, i.e. it is not linked with -Bsymbolic(-functions). The build farm's agnocastlib debs are
-// checked for exactly that in CI (.github/workflows/agnocast.yml).
+// loop), so they reach us only when the compiled library still calls its own exported functions
+// through its PLT. ros-humble-agnocastlib 2.3.4 does; ros-jazzy-agnocastlib 2.3.4 has no call to
+// either left (empty wrappers, calls gone), so on Jazzy only the user-binary hooks fire. CI pins
+// both (.github/workflows/agnocast.yml, test/agnocast/check_plt.sh).
 //
 // agnocast traffic is counted into the inter totals (it crossed a process boundary, through
 // shared memory instead of DDS) plus an agnocast subset, reported like LOAN. The agnocast ROS 2

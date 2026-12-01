@@ -15,10 +15,13 @@ All notable changes to this project are documented here. Format follows
   reader and rate spec cover agnocast topics, and the agnocast share is reported like loans: an
   `AGNOCAST <topic> pub|recv hz=` line, `pub_agnocast_hz` / `recv_agnocast_hz` jsonl keys and
   `agnocast_hz` per endpoint, absent when zero. pulse-top and pulse-check read them.
-- **`agnocast` workflow.** Checks that the build farm's `ros-<distro>-agnocastlib` (Humble,
+  Fully counted with `ros-humble-agnocastlib` 2.3.4. `ros-jazzy-agnocastlib` 2.3.4 has no call to
+  its publish and callback-delivery hooks left in the library, so on Jazzy only
+  `TakeSubscription` takes are counted.
+- **`agnocast` workflow.** Checks whether the build farm's `ros-<distro>-agnocastlib` (Humble,
   Jazzy) calls its publish and callback-delivery tracepoints through its PLT, which is what makes
-  them interposable from inside the library, and records whether a hosted runner can load the
-  agnocast kernel module.
+  them interposable from inside the library, pinned per distro, and records whether a hosted
+  runner can load the agnocast kernel module (it can).
 
 ## [0.9.3] - 2026-11-30
 

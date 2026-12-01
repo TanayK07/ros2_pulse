@@ -298,16 +298,28 @@ handled it, never twice on one.
 
 **Interposability.** The init and take hooks are called from agnocast's header templates, i.e.
 from the user's binary, which reaches them through its own PLT exactly like an rclcpp
-tracepoint. `publish` and `create_callable` are called from inside libagnocast.so. A preloaded
-definition wins there only if the library calls its own exported function through a PLT or GOT
-relocation; a library linked `-Bsymbolic` or `-Bsymbolic-functions` binds those calls at link
-time and the probe would see agnocast inits and takes but no publishes or callback deliveries.
-agnocast's CMake sets neither, and the `agnocast` workflow checks the build farm's
-`ros-<distro>-agnocastlib` deb on every run (`test/agnocast/check_plt.sh`: exported hooks, no
-`DT_SYMBOLIC`, a `JUMP_SLOT` / `GLOB_DAT` relocation for both).
+tracepoint. `publish` and `create_callable` are called from inside libagnocast.so, so a
+preloaded definition sees them only if the compiled library still calls its own exported
+function through a PLT or GOT relocation. That depends on how the library was built, so the
+`agnocast` workflow checks the build farm's `ros-<distro>-agnocastlib` deb on every run
+(`test/agnocast/check_plt.sh`), and pins what it found for agnocast 2.3.4:
+
+| deb | publish, create_callable | what the probe counts |
+|---|---|---|
+| `ros-humble-agnocastlib` 2.3.4-1jammy | called through the PLT (`R_X86_64_JUMP_SLOT`) | everything above |
+| `ros-jazzy-agnocastlib` 2.3.4-1noble | no call to either anywhere in the library | inits and TakeSubscription takes; no publishes, no callback deliveries |
+
+On the jazzy deb the tracepoint wrappers are empty functions (agnocast is built there without
+LTTng) and every in-library call to the publish, create_callable, publisher_init and
+subscription_init hooks is gone, most likely inlined away; the calls compiled into the user's
+own binary (inits from the agnocast headers, `take`) are unaffected. So on Jazzy an agnocast
+publisher or callback subscription shows up as an endpoint with no traffic (and so writes no
+`TOPIC` / `RECV` line), never as a wrong rate. A libagnocast that does call them (check it with
+`test/agnocast/check_plt.sh path/to/libagnocast.so`) is counted fully.
 
 **Limits.**
 - A libagnocast built with `TRACETOOLS_DISABLED` makes none of these calls; nothing to count.
+- Jazzy's build farm deb: publishes and callback deliveries are not visible (see above).
 - `create_callable` is kept by agnocast for CARET ("retained ... to ensure that CARET can be
   used"); if it is ever removed, callback deliveries need another hook (`callable_start` carries
   only the stack address).
@@ -317,7 +329,8 @@ agnocast's CMake sets neither, and the `agnocast` workflow checks the build farm
 - Tests: no runner can move a real agnocast message without the kernel module, so
   `test_agnocast.cpp` drives the registry and `test_agnocast_hooks.py` replays agnocast's calls
   into the built probe. The `agnocast` workflow also records whether a hosted runner can load
-  the module.
+  the module (it can: agnocast's DKMS package from its PPA loads on the ubuntu-22.04 and
+  ubuntu-24.04 runners), which leaves room for a real end-to-end test.
 
 ## Core (`core/`, no ROS dependency)
 

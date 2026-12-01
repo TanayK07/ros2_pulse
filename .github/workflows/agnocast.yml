@@ -3,7 +3,8 @@ name: agnocast
 # agnocast (autowarefoundation/agnocast) is counted through libagnocast's own
 # ros_trace_agnocast_* functions. Two of them (publish, create_callable) are called from inside
 # libagnocast.so, so they are only interposable when the shipped library calls them through its
-# PLT. test/agnocast/check_plt.sh checks exactly that on the build farm's agnocastlib deb.
+# PLT. test/agnocast/check_plt.sh checks exactly that on the build farm's agnocastlib deb, and
+# the matrix pins each distro's known answer.
 # Also weekly: the deb comes from apt, so a new agnocast release can change the answer without
 # any change here.
 on:
@@ -27,15 +28,24 @@ concurrency:
 
 jobs:
   plt:
-    name: agnocastlib interposable (${{ matrix.distro }})
+    name: agnocastlib hooks (${{ matrix.distro }}, ${{ matrix.expect }})
     runs-on: ubuntu-latest
     container: ros:${{ matrix.distro }}
     strategy:
       fail-fast: false
       matrix:
-        distro: [humble, jazzy]
+        include:
+          - distro: humble
+            expect: interposable
+          # The jazzy deb (2.3.4-1noble) has no call to the publish / create_callable hooks
+          # anywhere in its code: the wrappers are empty in that build (no LTTng) and their
+          # in-library calls are gone, most likely inlined. Pinned so this job turns red when
+          # that changes.
+          - distro: jazzy
+            expect: not-interposable
     env:
       ROS_DISTRO: ${{ matrix.distro }}
+      EXPECT: ${{ matrix.expect }}
     steps:
       - uses: actions/checkout@v4
       - name: Install agnocastlib from the ROS apt repo

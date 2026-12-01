@@ -116,7 +116,9 @@ probe works with no tracing session and adds no DDS traffic.
   interposes the same way. agnocast messages count into the inter rates, and their share is an
   additive `AGNOCAST <topic> pub|recv hz=` line (`pub_agnocast_hz` / `recv_agnocast_hz` in
   jsonl). Preload the probe next to agnocast's heaphook:
-  `LD_PRELOAD=libagnocast_heaphook.so:<probe>`. See
+  `LD_PRELOAD=libagnocast_heaphook.so:<probe>`. Fully counted with Humble's
+  `ros-humble-agnocastlib`; Jazzy's deb no longer calls its publish and callback-delivery hooks,
+  so there only takes are counted. See
   [docs/DESIGN.md](docs/DESIGN.md#agnocast-its-own-tracepoints).
 - A background timer snapshots and resets the counts every `ROS_TOPIC_STATISTICS_PUBLISH_PERIOD`
   seconds and appends the rates to `ROS_TOPIC_STATS_OUTPUT_FILE`.
