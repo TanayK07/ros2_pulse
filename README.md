@@ -740,6 +740,13 @@ independent, holds either way.
 
 ## Used with
 
+- [autoware_carla_scenario](https://github.com/autowarefoundation/autoware_carla_scenario)
+  (Autoware Foundation): with `autoware.launcher.topic_rates`, both Autoware launchers preload
+  the probe into each stack they start, give each stack its own log directory, and write a
+  summary after the stack stops of what each process published and received and which topics
+  went quiet before the end
+  ([#2646](https://github.com/autowarefoundation/autoware_carla_scenario/pull/2646), docs in
+  [#2645](https://github.com/autowarefoundation/autoware_carla_scenario/pull/2645)).
 - [ros2_data_collection](https://github.com/Minipada/ros2_data_collection): the `TopicStatistics`
   measurement turns the `MetricsMessage`s `pulse_bridge` publishes on `/statistics` into records
   ([#564](https://github.com/Minipada/ros2_data_collection/pull/564)), with an e2e CI job that runs
