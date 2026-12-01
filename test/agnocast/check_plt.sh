@@ -39,7 +39,7 @@ lib="$(readlink -f "$lib")"
 echo "library: $lib"
 
 dyn="$(readelf -dW "$lib")"
-if echo "$dyn" | grep -E '\(SYMBOLIC\)|FLAGS.*SYMBOLIC' >/dev/null; then
+if grep -E '\(SYMBOLIC\)|FLAGS.*SYMBOLIC' <<<"$dyn" >/dev/null; then
     echo "$dyn" | grep -E 'SYMBOLIC' >&2
     fail "$lib is linked -Bsymbolic: its internal calls bind locally"
 fi
@@ -51,7 +51,7 @@ hooks="ros_trace_agnocast_node_init ros_trace_agnocast_publisher_init
 ros_trace_agnocast_subscription_init ros_trace_agnocast_publish
 ros_trace_agnocast_create_callable ros_trace_agnocast_take"
 for sym in $hooks; do
-    echo "$exported" | grep -qx "$sym" || fail "$sym is not exported by $lib"
+    grep -qx "$sym" <<<"$exported" || fail "$sym is not exported by $lib"
 done
 echo "exported: all six hooks"
 
@@ -65,11 +65,13 @@ evidence() {
     defined="$(nm -D --defined-only "$lib" | awk '$2 ~ /[TtWw]/ {print $NF}' | sort -u)"
     self="$(echo "$relocs" | awk '$3 ~ /JUMP_SLOT$/ {print $5}' | sort -u | comm -12 - <(echo "$defined") | wc -l)"
     echo "own exported functions called through the PLT: $self"
+    echo "calls into any ros_trace_* / lttng symbol, by target:"
     objdump -d --no-show-raw-insn "$lib" 2>/dev/null \
-        | grep -E 'call.*<ros_trace_agnocast_(publish|create_callable)(@plt)?>' | sed -n '1,6p' || true
+        | grep -oE '(call|jmp)[^<]*<[^>]*(ros_trace|lttng|tracepoint)[^>]*>' \
+        | sed -E 's/^(call|jmp)[^<]*/\1 /' | sort | uniq -c | sed -n '1,40p' || true
     # The calls publish_core makes (stripped library: bounds from the dynamic symbol table).
     local row start size
-    row="$(readelf -sW --dyn-syms "$lib" | awk '$8 ~ /^_ZN8agnocast12publish_core/ && $2 !~ /^0+$/ {print $2, $3; exit}')"
+    row="$(readelf -sW --dyn-syms "$lib" | awk '$8 ~ /^_ZN8agnocast12publish_core/ && $2 !~ /^0+$/ && !n++ {print $2, $3}')"
     if [ -n "$row" ]; then
         start="0x${row%% *}"
         size="${row##* }"
