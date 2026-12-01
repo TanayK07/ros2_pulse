@@ -55,16 +55,39 @@ for sym in $hooks; do
 done
 echo "exported: all six hooks"
 
+# Evidence for a failure: how the library reaches the two hooks (call through @plt, or a direct
+# call into its own definition), and whether it binds ANY of its own exported functions through
+# its PLT (none at all points at a library-wide -Bsymbolic-functions link).
+evidence() {
+    echo "--- evidence ---"
+    readelf -p .comment "$lib" 2>/dev/null | sed -n '1,6p' || true
+    local defined self
+    defined="$(nm -D --defined-only "$lib" | awk '$2 ~ /[TtWw]/ {print $NF}' | sort -u)"
+    self="$(echo "$relocs" | awk '$3 ~ /JUMP_SLOT$/ {print $5}' | sort -u | comm -12 - <(echo "$defined") | wc -l)"
+    echo "own exported functions called through the PLT: $self"
+    objdump -d --no-show-raw-insn "$lib" 2>/dev/null \
+        | grep -E 'call.*<ros_trace_agnocast_(publish|create_callable)(@plt)?>' | sed -n '1,6p' || true
+    local h="/opt/ros/${ROS_DISTRO:-}/include/tracetools/tracetools/tracetools.h"
+    [ -f "$h" ] || h="/opt/ros/${ROS_DISTRO:-}/include/tracetools/tracetools.h"
+    [ -f "$h" ] && grep -nE 'define (TRACETOOLS_)?TRACEPOINT\b|define TRACEPOINT\(' "$h" | sed -n '1,6p' || true
+    echo "--- end evidence ---"
+}
+
+bad=0
 for sym in ros_trace_agnocast_publish ros_trace_agnocast_create_callable; do
     # readelf -rW columns: offset info type sym-value sym-name + addend. Exact name match:
     # ros_trace_agnocast_publish is a prefix of ros_trace_agnocast_publisher_init.
     line="$(echo "$relocs" | awk -v s="$sym" '$3 ~ /(JUMP_SLOT|GLOB_DAT)$/ && $5 == s')"
     if [ -z "$line" ]; then
-        echo "relocations mentioning $sym:" >&2
-        echo "$relocs" | grep -F "$sym" >&2 || echo "  (none)" >&2
-        fail "$sym has no PLT/GOT relocation in $lib: its in-library calls bind locally and \
-LD_PRELOAD cannot interpose them"
+        echo "NOT interposable: $sym has no PLT/GOT relocation, its in-library calls bind locally"
+        bad=1
+    else
+        echo "interposable: $line"
     fi
-    echo "interposable: $line"
 done
+if [ "$bad" -ne 0 ]; then
+    evidence
+    fail "$lib calls its own agnocast tracepoints directly: LD_PRELOAD cannot see agnocast \
+publishes / callback deliveries from this build"
+fi
 echo "OK: agnocast publish and callback delivery reach a preloaded ros_trace_agnocast_*"

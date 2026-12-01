@@ -49,7 +49,10 @@ jobs:
             apt-get install -y -qq --no-install-recommends "ros-${ROS_DISTRO}-agnocastlib" binutils
           fi
       - name: Check the hooks are interposable
-        run: bash test/agnocast/check_plt.sh | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        run: |
+          set -o pipefail
+          bash test/agnocast/check_plt.sh 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
 
   kmod:
     # Informational only: whether a hosted runner can load agnocast's kernel module, which an
