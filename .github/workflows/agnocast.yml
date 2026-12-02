@@ -1,0 +1,87 @@
+name: agnocast
+
+# agnocast (autowarefoundation/agnocast) is counted through libagnocast's own
+# ros_trace_agnocast_* functions. Two of them (publish, create_callable) are called from inside
+# libagnocast.so, so they are only interposable when the shipped library calls them through its
+# PLT. test/agnocast/check_plt.sh checks exactly that on the build farm's agnocastlib deb, and
+# the matrix pins each distro's known answer.
+# Also weekly: the deb comes from apt, so a new agnocast release can change the answer without
+# any change here.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - 'src/probe/**'
+      - 'test/agnocast/**'
+      - '.github/workflows/agnocast.yml'
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agnocast-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plt:
+    name: agnocastlib hooks (${{ matrix.distro }}, ${{ matrix.expect }})
+    runs-on: ubuntu-latest
+    container: ros:${{ matrix.distro }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: humble
+            expect: interposable
+          # The jazzy deb (2.3.4-1noble) has no call to the publish / create_callable hooks
+          # anywhere in its code: the wrappers are empty in that build (no LTTng) and their
+          # in-library calls are gone, most likely inlined. Pinned so this job turns red when
+          # that changes.
+          - distro: jazzy
+            expect: not-interposable
+    env:
+      ROS_DISTRO: ${{ matrix.distro }}
+      EXPECT: ${{ matrix.expect }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install agnocastlib from the ROS apt repo
+        run: |
+          apt-get update -qq
+          if ! apt-get install -y -qq --no-install-recommends "ros-${ROS_DISTRO}-agnocastlib" binutils; then
+            echo "not in ros2 main yet, trying ros2-testing"
+            grep -rl 'packages.ros.org/ros2/' /etc/apt/sources.list.d/ \
+              | xargs sed -i 's#packages.ros.org/ros2/#packages.ros.org/ros2-testing/#'
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends "ros-${ROS_DISTRO}-agnocastlib" binutils
+          fi
+      - name: Check the hooks are interposable
+        shell: bash
+        run: |
+          set -o pipefail
+          bash test/agnocast/check_plt.sh 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
+  kmod:
+    # Informational only: whether a hosted runner can load agnocast's kernel module, which an
+    # end-to-end test with real agnocast traffic would need.
+    name: agnocast kmod loads (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install and modprobe
+        run: |
+          set -o pipefail
+          if bash test/agnocast/try_kmod.sh 2>&1 | tee kmod.log; then
+            echo "kmod: loaded on $(uname -r)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            { echo "kmod: did NOT load on $(uname -r)"; echo '```'; tail -n 20 kmod.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi

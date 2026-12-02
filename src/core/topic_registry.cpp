@@ -509,6 +509,7 @@ auto TopicRegistry::bindEndpoint(const void* handle, const char* topic, const vo
         ep->seen = false;
         ep->last_ns.store(0, std::memory_order_relaxed);
         ep->max_dt_ns.store(0, std::memory_order_relaxed);
+        ep->agnocast_last_entry.store(INT64_MIN, std::memory_order_relaxed);
         resetDistributions(ep);
     }
     ep->id = m_next_endpoint_id++;
@@ -541,6 +542,7 @@ void TopicRegistry::onPublisherInit(const void* pub_handle, const void* node_han
         return;
     }
     std::unique_lock<std::shared_mutex> lock(m_mu);
+    dropPendingAt(pub_handle);
     bindEndpoint(pub_handle, topic, node_handle, eEndpointSide::kPub);
 }
 
@@ -550,6 +552,7 @@ void TopicRegistry::onSubscriptionInit(const void* sub_handle, const void* node_
         return;
     }
     std::unique_lock<std::shared_mutex> lock(m_mu);
+    dropPendingAt(sub_handle);
     bindEndpoint(sub_handle, topic, node_handle, eEndpointSide::kRecv);
     // A fresh rcl subscription: ownership is unknown until rclcpp_subscription_init (rclcpp
     // fires it right after rcl init, in the Subscription ctor, before any executor can take).
@@ -656,6 +659,13 @@ void TopicRegistry::onNodeFini(const void* node_handle) {
     }
     std::unique_lock<std::shared_mutex> lock(m_mu);
     m_nodehandle_to_node.erase(node_handle);
+    // Pending agnocast endpoints of a destroyed node die with it (they cannot outlive it), and
+    // must not keep a later node at a recycled address out of knownNodes().
+    for (auto* pending : {&m_agnocast_pending_pub, &m_agnocast_pending_cb}) {
+        for (auto it = pending->begin(); it != pending->end();) {
+            it = it->second.node_handle == node_handle ? pending->erase(it) : std::next(it);
+        }
+    }
     auto eps = m_eps_by_nodehandle.find(node_handle);
     if (eps == m_eps_by_nodehandle.end()) {
         return;
@@ -776,6 +786,203 @@ void TopicRegistry::onLoanedTake(const void* sub_handle) {
     if (c != nullptr) {
         c->loaned.fetch_add(1, std::memory_order_relaxed);
     }
+}
+
+namespace {
+// agnocast ids are uint64 (pid << 32 | callback_info_id); the hot-path cache and the map are
+// keyed by address-sized values. Every Linux target agnocast supports is LP64.
+static_assert(sizeof(void*) >= sizeof(uint64_t), "agnocast callback ids must fit a pointer");
+inline auto agnocastKey(uint64_t id) -> const void* {
+    // callback_info_id is a small counter from 0 and the pid sits above bit 32, so the raw id
+    // would put every id below 16 in TLS slot 0 (tlsSlotFor() drops the low 4 bits as pointer
+    // alignment, and the pid bits fall outside its 8-bit index). Fibonacci hashing (Knuth, TAOCP
+    // 6.4) spreads them; multiplying by an odd constant is a bijection on uint64_t, so distinct
+    // ids stay distinct keys (and 0, never a callback id, stays 0).
+    return reinterpret_cast<const void*>(
+        static_cast<uintptr_t>(id * 0x9E3779B97F4A7C15ULL));
+}
+// One agnocast message on @p ep: the inter total (it crossed a process boundary through shared
+// memory, like a DDS delivery) plus the agnocast subset.
+inline void countAgnocast(sEndpointCounter* ep, bool gap) {
+    countArrival(ep, /*is_intra_process=*/false, gap);
+    ep->agnocast.fetch_add(1, std::memory_order_relaxed);
+}
+}  // namespace
+
+void TopicRegistry::retireBoundAt(const void* handle) {
+    for (auto* map : {&m_pub_to_counter, &m_subhandle_to_counter}) {
+        auto it = map->find(handle);
+        if (it != map->end()) {
+            retireEndpoint(it->second);
+        }
+    }
+    m_agnocast_take_to_counter.erase(handle);
+}
+
+void TopicRegistry::dropPendingAt(const void* handle) {
+    m_agnocast_pending_pub.erase(handle);
+    for (auto it = m_agnocast_pending_cb.begin(); it != m_agnocast_pending_cb.end();) {
+        it = it->second.handle == handle ? m_agnocast_pending_cb.erase(it) : std::next(it);
+    }
+}
+
+void TopicRegistry::onAgnocastPublisherInit(const void* pub_handle, const void* node_handle,
+                                            const char* topic) {
+    if (pub_handle == nullptr || topic == nullptr) {
+        return;
+    }
+    std::unique_lock<std::shared_mutex> lock(m_mu);
+    dropPendingAt(pub_handle);
+    // Checked under the lock the one-time flush also holds, so an init racing the first publish
+    // either lands in pending before the flush drains it, or sees the flag and binds itself.
+    if (m_agnocast_publish_live.load(std::memory_order_relaxed)) {
+        bindEndpoint(pub_handle, topic, node_handle, eEndpointSide::kPub);
+        return;
+    }
+    retireBoundAt(pub_handle);
+    m_agnocast_pending_pub[pub_handle] = {pub_handle, node_handle, topic};
+}
+
+void TopicRegistry::bindAgnocastSubscription(const void* sub_handle, const void* node_handle,
+                                             const char* topic, const void* cb_key) {
+    sEndpointCounter* ep = bindEndpoint(sub_handle, topic, node_handle, eEndpointSide::kRecv);
+    // An agnocast object is never an rcl subscription: drop a stale rcl verdict a recycled
+    // address may still carry, so the rcl-only take paths can never claim it.
+    m_subhandle_rclcpp.erase(sub_handle);
+    if (cb_key != nullptr) {
+        m_agnocast_cb_to_counter[cb_key] = ep;
+        m_agnocast_take_to_counter.erase(sub_handle);
+    } else {
+        m_agnocast_take_to_counter[sub_handle] = ep;
+    }
+    // Every thread's cached agnocast verdict re-resolves (a re-homed endpoint was reset to
+    // unproven by bindEndpoint and must be proven again by its next delivery).
+    m_sub_epoch.fetch_add(1, std::memory_order_relaxed);
+}
+
+void TopicRegistry::onAgnocastSubscriptionInit(const void* sub_handle, const void* node_handle,
+                                               const char* topic,
+                                               uint64_t pid_callback_info_id) {
+    if (sub_handle == nullptr || topic == nullptr) {
+        return;
+    }
+    std::unique_lock<std::shared_mutex> lock(m_mu);
+    dropPendingAt(sub_handle);
+    if (pid_callback_info_id == 0) {
+        bindAgnocastSubscription(sub_handle, node_handle, topic, nullptr);
+        return;
+    }
+    const void* key = agnocastKey(pid_callback_info_id);
+    if (m_agnocast_callable_live.load(std::memory_order_relaxed)) {
+        bindAgnocastSubscription(sub_handle, node_handle, topic, key);
+        return;
+    }
+    retireBoundAt(sub_handle);
+    m_subhandle_rclcpp.erase(sub_handle);
+    m_agnocast_pending_cb[key] = {sub_handle, node_handle, topic};
+}
+
+void TopicRegistry::proveAgnocastPublish() {
+    std::unique_lock<std::shared_mutex> lock(m_mu);
+    if (m_agnocast_publish_live.load(std::memory_order_relaxed)) {
+        return;  // another thread's first publish got here first
+    }
+    const auto pending = std::move(m_agnocast_pending_pub);
+    m_agnocast_pending_pub.clear();
+    for (const auto& kv : pending) {
+        const sPendingAgnocast& p = kv.second;
+        bindEndpoint(p.handle, p.topic.c_str(), p.node_handle, eEndpointSide::kPub);
+    }
+    m_agnocast_publish_live.store(true, std::memory_order_relaxed);
+}
+
+void TopicRegistry::proveAgnocastCallable() {
+    std::unique_lock<std::shared_mutex> lock(m_mu);
+    if (m_agnocast_callable_live.load(std::memory_order_relaxed)) {
+        return;
+    }
+    const auto pending = std::move(m_agnocast_pending_cb);
+    m_agnocast_pending_cb.clear();
+    for (const auto& kv : pending) {
+        const sPendingAgnocast& p = kv.second;
+        bindAgnocastSubscription(p.handle, p.node_handle, p.topic.c_str(), kv.first);
+    }
+    m_agnocast_callable_live.store(true, std::memory_order_relaxed);
+}
+
+void TopicRegistry::onAgnocastPublish(const void* pub_handle) {
+    if (pub_handle == nullptr) {
+        return;
+    }
+    if (!m_agnocast_publish_live.load(std::memory_order_relaxed)) {
+        proveAgnocastPublish();  // cold: the first agnocast publish of this process
+    }
+    sEndpointCounter* c = lookupHandle(pub_handle, eEndpointSide::kPub);
+    if (c != nullptr) {
+        countAgnocast(c, m_gap_tracking.load(std::memory_order_relaxed));
+    }
+}
+
+auto TopicRegistry::lookupAgnocastRecv(
+    const void* key, eTlsKind kind,
+    const std::unordered_map<const void*, sEndpointCounter*>& map) -> sEndpointCounter* {
+    // Same shape as onSerializedTake: tag read BEFORE the lookup, so an init racing with this
+    // delivery leaves what we cache already stale; misses are cached as kTakeUnknownHandle.
+    const uint64_t tag = epochTag(kind);
+    sTlsSlot& slot = tlsSlotFor(key);
+    if (slot.id == tag && slot.key == key) {
+        return slot.ctr == kTakeUnknownHandle ? nullptr : slot.ctr;
+    }
+    sEndpointCounter* ctr = kTakeUnknownHandle;
+    bool prove_endpoint = false;
+    {
+        std::shared_lock<std::shared_mutex> lock(m_mu);
+        m_shared_lock_lookups.fetch_add(1, std::memory_order_relaxed);
+        auto it = map.find(key);
+        if (it != map.end()) {
+            ctr = it->second;
+            prove_endpoint = !ctr->seen;
+        }
+    }
+    if (prove_endpoint) {
+        // First delivery: a later stall reads RECV 0.0 (KNOWN_ISSUES #12). Cold, once per
+        // subscription.
+        std::unique_lock<std::shared_mutex> lock(m_mu);
+        markSeen(ctr);
+    }
+    slot = {tag, key, ctr};
+    return ctr == kTakeUnknownHandle ? nullptr : ctr;
+}
+
+void TopicRegistry::onAgnocastCallable(uint64_t pid_callback_info_id) {
+    if (pid_callback_info_id == 0) {
+        return;
+    }
+    if (!m_agnocast_callable_live.load(std::memory_order_relaxed)) {
+        proveAgnocastCallable();  // cold: the first agnocast callback delivery of this process
+    }
+    sEndpointCounter* c = lookupAgnocastRecv(agnocastKey(pid_callback_info_id), kTlsAgnocastCb,
+                                             m_agnocast_cb_to_counter);
+    if (c != nullptr) {
+        countAgnocast(c, m_gap_tracking.load(std::memory_order_relaxed));
+    }
+}
+
+void TopicRegistry::onAgnocastTake(const void* sub_handle, int64_t entry_id) {
+    if (sub_handle == nullptr) {
+        return;
+    }
+    sEndpointCounter* c =
+        lookupAgnocastRecv(sub_handle, kTlsAgnocastTake, m_agnocast_take_to_counter);
+    if (c == nullptr) {
+        return;
+    }
+    // take(allow_same_message=true) returns the newest entry again while nothing newer arrived;
+    // that is one message, not a new receive. exchange: concurrent takes of one entry count once.
+    if (c->agnocast_last_entry.exchange(entry_id, std::memory_order_relaxed) == entry_id) {
+        return;
+    }
+    countAgnocast(c, m_gap_tracking.load(std::memory_order_relaxed));
 }
 
 void TopicRegistry::onCallbackStart(const void* callback, bool is_intra_process) {
@@ -992,6 +1199,7 @@ auto TopicRegistry::snapshotWindow(double window_s, bool fold_open_gap) -> sWind
             const uint64_t in = ep->inter.exchange(0, std::memory_order_relaxed);
             const uint64_t ix = ep->intra.exchange(0, std::memory_order_relaxed);
             const uint64_t lo = ep->loaned.exchange(0, std::memory_order_relaxed);
+            const uint64_t ag = ep->agnocast.exchange(0, std::memory_order_relaxed);
             // Gap accumulators drain here too, for the same reason the counts do: a filtered
             // topic is not REPORTED, but its per-window state must still be reset or it ratchets
             // upward for the process lifetime and the first window after any filter change would
@@ -1004,10 +1212,12 @@ auto TopicRegistry::snapshotWindow(double window_s, bool fold_open_gap) -> sWind
                 s.pub_inter_count += in;
                 s.pub_intra_count += ix;
                 s.pub_loaned_count += lo;
+                s.pub_agnocast_count += ag;
             } else {
                 s.recv_inter_count += in;
                 s.recv_intra_count += ix;
                 s.recv_loaned_count += lo;
+                s.recv_agnocast_count += ag;
             }
             if (ep->retired) {
                 retired.push_back(ep);
@@ -1032,6 +1242,8 @@ auto TopicRegistry::snapshotWindow(double window_s, bool fold_open_gap) -> sWind
             e.inter_hz = static_cast<double>(in) / w;
             e.intra_hz = static_cast<double>(ix) / w;
             e.loaned_hz = static_cast<double>(lo) / w;
+            e.agnocast_count = ag;
+            e.agnocast_hz = static_cast<double>(ag) / w;
             e.endpoint_seen = ep->seen && !ep->retired;
             e.has_max_dt = has_dt && !ep->retired;
             e.max_dt_ms = e.has_max_dt ? dt_ms : 0.0;
@@ -1063,6 +1275,8 @@ auto TopicRegistry::snapshotWindow(double window_s, bool fold_open_gap) -> sWind
         s.recv_intra_hz = static_cast<double>(s.recv_intra_count) / w;
         s.pub_loaned_hz = static_cast<double>(s.pub_loaned_count) / w;
         s.recv_loaned_hz = static_cast<double>(s.recv_loaned_count) / w;
+        s.pub_agnocast_hz = static_cast<double>(s.pub_agnocast_count) / w;
+        s.recv_agnocast_hz = static_cast<double>(s.recv_agnocast_count) / w;
         s.recv_endpoint_seen = t->recv_endpoint_seen;
         s.has_pub_max_dt = has_pub_gap;
         s.pub_max_dt_ms = pub_gap_ms;
@@ -1114,10 +1328,23 @@ auto TopicRegistry::activeNodes() const -> std::vector<std::string> {
 
 auto TopicRegistry::knownNodes() const -> std::vector<std::string> {
     std::shared_lock<std::shared_mutex> lock(m_mu);
+    // Nodes owning an agnocast endpoint whose count hook is unproven: their liveness is not
+    // measurable here, so a node rule must not read their silence as "aged out".
+    std::vector<const sNode*> unmeasurable;
+    for (const auto* pending : {&m_agnocast_pending_pub, &m_agnocast_pending_cb}) {
+        for (const auto& kv : *pending) {
+            auto n = m_nodehandle_to_node.find(kv.second.node_handle);
+            if (n != m_nodehandle_to_node.end()) {
+                unmeasurable.push_back(n->second);
+            }
+        }
+    }
     std::vector<std::string> out;
     out.reserve(m_nodes.size());
     for (const auto& n : m_nodes) {
-        out.push_back(n->name);
+        if (std::find(unmeasurable.begin(), unmeasurable.end(), n.get()) == unmeasurable.end()) {
+            out.push_back(n->name);
+        }
     }
     return out;
 }

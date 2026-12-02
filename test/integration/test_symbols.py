@@ -47,5 +47,20 @@ def test_rcl_wrappers_exported():
     assert not missing, f"rcl wrappers not exported: {missing}"
 
 
+AGNOCAST_HOOKS = ("ros_trace_agnocast_node_init", "ros_trace_agnocast_publisher_init",
+                  "ros_trace_agnocast_subscription_init", "ros_trace_agnocast_publish",
+                  "ros_trace_agnocast_create_callable", "ros_trace_agnocast_take")
+
+
+def test_agnocast_hooks_exported():
+    """agnocast counting needs libagnocast's own tracepoint functions interposed: they are
+    matched by name, so a missing export means agnocast traffic is silently uncounted."""
+    so, _ = ph.probe_paths()
+    out = subprocess.check_output(["nm", "-D", "--defined-only", so], text=True)
+    exported = {line.split()[-1] for line in out.splitlines() if line.strip()}
+    missing = [s for s in AGNOCAST_HOOKS if s not in exported]
+    assert not missing, f"agnocast hooks not exported: {missing}"
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

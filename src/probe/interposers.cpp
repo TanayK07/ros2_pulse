@@ -686,6 +686,98 @@ ROS2_PULSE_EXPORT void ros_trace_callback_start(const void* callback, bool is_in
     if (fn) fn(callback, is_intra_process);
 }
 
+// ---- agnocast: zero-copy IPC that bypasses rcl, with tracepoints of its own ----
+//
+// agnocast (autowarefoundation/agnocast) moves messages through shared memory managed by its
+// kernel module, so none of the rcl / rmw / rclcpp tracepoints above ever fire for its traffic.
+// libagnocast.so defines its own ros_trace_agnocast_* functions (agnocast_tracepoint_wrapper.c,
+// kept stable for CARET), same shape as tracetools': exported C functions every call site
+// reaches by symbol. The init and take calls are compiled into the USER's binary (agnocast's
+// header templates), so they bind through its PLT to us like any rclcpp tracepoint. publish and
+// create_callable are called from inside libagnocast.so (publish_core, the callback receive
+// loop), so they reach us only when the compiled library still calls its own exported functions
+// through its PLT. ros-humble-agnocastlib 2.3.4 does; ros-jazzy-agnocastlib 2.3.4 has no call to
+// either left (empty wrappers, calls gone), so on Jazzy only the user-binary hooks fire. CI pins
+// both (.github/workflows/agnocast.yml, test/agnocast/check_plt.sh). The registry therefore holds
+// agnocast publishers and callback subscriptions pending until their hook fires once in this
+// process (TopicRegistry::onAgnocastPublisherInit), so an unreachable hook reads as "no agnocast
+// endpoint here", never as a live topic at 0 Hz that every rate rule would flag.
+//
+// agnocast traffic is counted into the inter totals (it crossed a process boundary, through
+// shared memory instead of DDS) plus an agnocast subset, reported like LOAN. The agnocast ROS 2
+// bridge republishes onto plain ROS 2 through a separate rclcpp publisher, which the rcl hooks
+// above count as its own endpoint: the two are never one handle, so nothing is counted twice.
+//
+// Signatures are agnocast's (2.x, identical humble and jazzy). When libagnocast.so is absent
+// these are never called; the forward is skipped when the real symbol cannot be found.
+
+ROS2_PULSE_EXPORT void ros_trace_agnocast_node_init(const void* node_handle,
+                                                    const char* node_name,
+                                                    const char* namespace_arg) {
+    ProbeRuntime::instance().ensureStarted();
+    ProbeRuntime::instance().registry().onNodeInit(node_handle, node_name, namespace_arg);
+    static auto fn = realFn<void (*)(const void*, const char*, const char*)>(
+        "ros_trace_agnocast_node_init");
+    if (fn) fn(node_handle, node_name, namespace_arg);
+}
+
+ROS2_PULSE_EXPORT void ros_trace_agnocast_publisher_init(const void* publisher_handle,
+                                                         const void* node_handle,
+                                                         const char* topic_name,
+                                                         const size_t queue_depth) {
+    ProbeRuntime::instance().ensureStarted();
+    ProbeRuntime::instance().registry().onAgnocastPublisherInit(publisher_handle, node_handle,
+                                                                topic_name);
+    static auto fn = realFn<void (*)(const void*, const void*, const char*, size_t)>(
+        "ros_trace_agnocast_publisher_init");
+    if (fn) fn(publisher_handle, node_handle, topic_name, queue_depth);
+}
+
+ROS2_PULSE_EXPORT void ros_trace_agnocast_subscription_init(
+    const void* subscription_handle, const void* node_handle, const void* callback,
+    const void* callback_group, const char* function_symbol, const char* topic_name,
+    const size_t queue_depth, const uint64_t pid_callback_info_id) {
+    ProbeRuntime::instance().ensureStarted();
+    ProbeRuntime::instance().registry().onAgnocastSubscriptionInit(
+        subscription_handle, node_handle, topic_name, pid_callback_info_id);
+    static auto fn = realFn<void (*)(const void*, const void*, const void*, const void*,
+                                     const char*, const char*, size_t, uint64_t)>(
+        "ros_trace_agnocast_subscription_init");
+    if (fn) {
+        fn(subscription_handle, node_handle, callback, callback_group, function_symbol,
+           topic_name, queue_depth, pid_callback_info_id);
+    }
+}
+
+ROS2_PULSE_EXPORT void ros_trace_agnocast_publish(const void* publisher_handle,
+                                                  const int64_t entry_id) {
+    ProbeRuntime::instance().registry().onAgnocastPublish(publisher_handle);
+    static auto fn = realFn<void (*)(const void*, int64_t)>("ros_trace_agnocast_publish");
+    if (fn) fn(publisher_handle, entry_id);
+}
+
+// One call per message handed to a callback subscription, before the callback runs. callable is
+// a per-message stack address; pid_callback_info_id is what names the subscription.
+ROS2_PULSE_EXPORT void ros_trace_agnocast_create_callable(const void* callable,
+                                                          const int64_t entry_id,
+                                                          const uint64_t pid_callback_info_id) {
+    ProbeRuntime::instance().registry().onAgnocastCallable(pid_callback_info_id);
+    static auto fn = realFn<void (*)(const void*, int64_t, uint64_t)>(
+        "ros_trace_agnocast_create_callable");
+    if (fn) fn(callable, entry_id, pid_callback_info_id);
+}
+
+// TakeSubscription::take(): fires on every attempt, message == nullptr when nothing was taken.
+ROS2_PULSE_EXPORT void ros_trace_agnocast_take(const void* subscription_handle,
+                                               const void* message, const int64_t entry_id) {
+    if (message != nullptr) {
+        ProbeRuntime::instance().registry().onAgnocastTake(subscription_handle, entry_id);
+    }
+    static auto fn =
+        realFn<void (*)(const void*, const void*, int64_t)>("ros_trace_agnocast_take");
+    if (fn) fn(subscription_handle, message, entry_id);
+}
+
 // ---- loaned messages: rcl functions, NOT tracepoints (rclcpp#3153 follow-up) ----
 //
 // At the tracepoint level a loan is indistinguishable from a copy: Jazzy+ fires the plain

@@ -23,12 +23,14 @@ namespace ros2_pulse::core {
 /// # ts_ns=<ts_ns> window_s=<window_s to 3dp> [domain_id=<n>]
 /// TOPIC <topic> <pub_inter_hz to 6dp>          // when TopicRegistry::shouldEmitTopic(stat, emit_idle)
 /// LOAN <topic> pub hz=<pub_loaned_hz to 6dp>  // when pub_loaned_count>0 (subset of TOPIC)
+/// AGNOCAST <topic> pub hz=<hz to 6dp>          // when pub_agnocast_count>0 (subset of TOPIC)
 /// RECV <topic> inter=<recv_inter_hz to 6dp> intra=<recv_intra_hz to 6dp>  // when any recv count>0
 /// LOAN <topic> recv hz=<recv_loaned_hz to 6dp> // when recv_loaned_count>0 (subset of RECV)
+/// AGNOCAST <topic> recv hz=<hz to 6dp>         // when recv_agnocast_count>0 (subset of RECV inter)
 /// NODE <node>
 /// WARN ...                                     // one line per entry of @p warnings, verbatim
 /// EP <topic> <pub|recv> id=<n> node=<node> inter=<hz> intra=<hz> [max_dt_ms=<ms>] [loaned_hz=<hz>]
-///                                              // only when @p endpoints is non-null
+///    [agnocast_hz=<hz>]                        // only when @p endpoints is non-null
 /// <blank line>
 /// @endcode
 ///
@@ -42,8 +44,8 @@ namespace ros2_pulse::core {
 /// @p endpoints (the per-publisher / per-subscription split, opt-in in text via
 /// ROS_TOPIC_STATS_ENDPOINTS=1) adds one EP line per endpoint that passes
 /// TopicRegistry::shouldEmitEndpoint, LAST in the block so every older line kind keeps its
-/// position. `node=` is omitted when the owning node is unknown; `max_dt_ms=` / `loaned_hz=` only
-/// when measured. nullptr (the default) keeps the output byte-identical to the pre-EP format.
+/// position. `node=` is omitted when the owning node is unknown; `max_dt_ms=` / `loaned_hz=` /
+/// `agnocast_hz=` only when measured. nullptr (the default) keeps the output byte-identical to the pre-EP format.
 ///
 /// @p domain_id (the process's DDS domain, see domain_id.hpp) is appended to the header as one
 /// more key=value field, after window_s, so `sscanf("# ts_ns=%lld window_s=%lf")` and every
@@ -70,7 +72,8 @@ auto formatWindow(const std::vector<sTopicStat>& stats, const std::vector<std::s
 ///             "pub_max_dt_ms":N,"recv_max_dt_ms":N,"recv_min_dt_ms":N,"recv_stddev_dt_ms":N,
 ///             "recv_age_avg_ms":N,"recv_age_min_ms":N,"recv_age_max_ms":N,
 ///             "recv_age_stddev_ms":N,"recv_age_count":N,
-///             "pub_loaned_hz":N,"recv_loaned_hz":N}, ...],
+///             "pub_loaned_hz":N,"recv_loaned_hz":N,
+///             "pub_agnocast_hz":N,"recv_agnocast_hz":N}, ...],
 ///  "nodes":["/a", ...],
 ///  "warns":[{"kind":"topic_rate","topic":"/x","hz":N,"min_hz":N,"max_hz":N},
 ///           {"kind":"topic_gap","topic":"/x","max_dt_ms":N,"max_gap_ms":N},
@@ -78,13 +81,13 @@ auto formatWindow(const std::vector<sTopicStat>& stats, const std::vector<std::s
 ///  "endpoints":[{"topic":"/x","side":"pub","id":3,"node":"/a","inter_hz":N,"intra_hz":N,
 ///                "max_dt_ms":N,"avg_dt_ms":N,"min_dt_ms":N,"stddev_dt_ms":N,"dt_count":N,
 ///                "age_avg_ms":N,"age_min_ms":N,"age_max_ms":N,"age_stddev_ms":N,
-///                "age_count":N,"loaned_hz":N}, ...]}
+///                "age_count":N,"loaned_hz":N,"agnocast_hz":N}, ...]}
 /// @endcode
 ///
 /// `endpoints` is the per-publisher / per-subscription split of the `topics` sums, one element
 /// per endpoint passing TopicRegistry::shouldEmitEndpoint: `side` is "pub" or "recv", `id` is the
 /// probe's process-unique endpoint id, `node` the owning node (absent when unknown), and
-/// `max_dt_ms` / `loaned_hz` follow the same absence-means-unmeasured rule as the topic keys, as
+/// `max_dt_ms` / `loaned_hz` / `agnocast_hz` follow the same absence-means-unmeasured rule as the topic keys, as
 /// do a subscription's own receive distributions (`*_dt_*` / `age_*`, gap tracking on only).
 /// The key is written only when @p endpoints is non-null (the probe always passes it, so the
 /// probe's records always carry it, empty or not); a reader must treat its absence as "older
