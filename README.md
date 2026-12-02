@@ -118,7 +118,9 @@ probe works with no tracing session and adds no DDS traffic.
   jsonl). Preload the probe next to agnocast's heaphook:
   `LD_PRELOAD=libagnocast_heaphook.so:<probe>`. Fully counted with Humble's
   `ros-humble-agnocastlib`; Jazzy's deb no longer calls its publish and callback-delivery hooks,
-  so there only takes are counted. See
+  so there only takes are counted, and agnocast publishers and callback subscriptions are left
+  out rather than reported at 0 Hz. agnocast's bridge manager (`agno_br_<pid>`, forked by every
+  agnocast process in the default bridge mode) writes a log of its own. See
   [docs/DESIGN.md](docs/DESIGN.md#agnocast-its-own-tracepoints).
 - A background timer snapshots and resets the counts every `ROS_TOPIC_STATISTICS_PUBLISH_PERIOD`
   seconds and appends the rates to `ROS_TOPIC_STATS_OUTPUT_FILE`.

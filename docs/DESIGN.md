@@ -273,8 +273,8 @@ kept stable for CARET. The probe interposes six of them, matched by name through
 | hook | called from | probe |
 |---|---|---|
 | `agnocast_node_init(node, name, ns)` | agnocast::Node ctor | names the node (`onNodeInit`) |
-| `agnocast_publisher_init(pub, node, topic, depth)` | Publisher ctor (header) | binds the publisher (`onPublisherInit`) |
-| `agnocast_subscription_init(sub, node, cb, cbg, sym, topic, depth, id)` | Subscription / TakeSubscription ctor (header) | binds the subscription, and `id` (pid << 32, callback_info_id) to it; a TakeSubscription passes 0 |
+| `agnocast_publisher_init(pub, node, topic, depth)` | Publisher ctor (header) | binds the publisher (`onAgnocastPublisherInit`), held pending until `agnocast_publish` has fired once in the process |
+| `agnocast_subscription_init(sub, node, cb, cbg, sym, topic, depth, id)` | Subscription / TakeSubscription ctor (header) | binds the subscription, and `id` (pid << 32, callback_info_id) to it, held pending until `agnocast_create_callable` has fired once; a TakeSubscription passes 0 and binds at once |
 | `agnocast_publish(pub, entry_id)` | `publish_core`, inside libagnocast | one publish |
 | `agnocast_create_callable(callable, entry_id, id)` | callback receive loop, inside libagnocast | one delivery to the callback subscription named by `id` |
 | `agnocast_take(sub, message, entry_id)` | `TakeSubscription::take` (header) | one receive when `message` is non-null and `entry_id` differs from the previous take's |
@@ -294,7 +294,10 @@ are: an additive `AGNOCAST <topic> pub|recv hz=` text line, `pub_agnocast_hz` /
 without agnocast stays byte-identical. agnocast's ROS 2 bridge republishes onto plain ROS 2
 through a separate rclcpp publisher (or subscribes through a separate rclcpp subscription); that
 is its own endpoint, counted by the rcl hooks, so a message is counted once per endpoint that
-handled it, never twice on one.
+handled it, never twice on one. In agnocast's default standard bridge mode those endpoints live
+in another process: heaphook's `__libc_start_main` forks an `agno_br_<pid>` bridge manager
+before `main()`, and it creates an rclcpp node (`agnocast_bridge_node_<pid>`) right away (see
+Limits).
 
 **Interposability.** The init and take hooks are called from agnocast's header templates, i.e.
 from the user's binary, which reaches them through its own PLT exactly like an rclcpp
@@ -312,14 +315,33 @@ function through a PLT or GOT relocation. That depends on how the library was bu
 On the jazzy deb the tracepoint wrappers are empty functions (agnocast is built there without
 LTTng) and every in-library call to the publish, create_callable, publisher_init and
 subscription_init hooks is gone, most likely inlined away; the calls compiled into the user's
-own binary (inits from the agnocast headers, `take`) are unaffected. So on Jazzy an agnocast
-publisher or callback subscription shows up as an endpoint with no traffic (and so writes no
-`TOPIC` / `RECV` line), never as a wrong rate. A libagnocast that does call them (check it with
-`test/agnocast/check_plt.sh path/to/libagnocast.so`) is counted fully.
+own binary (inits from the agnocast headers, `take`) are unaffected. A libagnocast that does
+call them (check it with `test/agnocast/check_plt.sh path/to/libagnocast.so`) is counted fully.
+
+**Unreachable hooks are not 0 Hz.** A publisher bound at init whose publish hook can never fire
+would read as a live topic at 0 Hz: the default `side: recv` rule, any `min_hz` rule and a
+`nodes:` rule on its node would warn every window about a topic that is running. Reachability
+is a property of the library build, so the registry decides it once per hook, per process:
+agnocast publishers and callback subscriptions stay pending (no topic, no endpoint, and their
+node left out of `knownNodes()`, so a `nodes:` rule skips it) until `agnocast_publish` /
+`agnocast_create_callable` fires for the first time. That first call binds everything pending
+for its hook, and later inits bind at once, so with the hook proven a publisher that stops, or
+never starts, reads 0 Hz like an rcl one. On Jazzy the agnocast publishers and callback
+subscriptions therefore do not appear at all. A pending init at an address a later endpoint
+reuses, or under a node that is finalized, is dropped, never flushed over the live one.
 
 **Limits.**
 - A libagnocast built with `TRACETOOLS_DISABLED` makes none of these calls; nothing to count.
 - Jazzy's build farm deb: publishes and callback deliveries are not visible (see above).
+- A process in which no agnocast publisher ever publishes (or no callback subscription is ever
+  delivered to) never proves that hook, so its agnocast publishers (subscriptions) stay out of
+  the output instead of reading 0 Hz. One publish anywhere in the process is enough.
+- The standard-mode bridge manager (`agno_br_<pid>`) is forked without `exec`, so the preloaded
+  probe is still mapped in it. It starts no probe state of its own until its rclcpp node's first
+  tracepoint, then writes its own per-process log (`topic_freq.<bridge pid>.log`), holding the
+  bridge's rclcpp endpoints: real traffic of a separate process, not a copy of the parent's
+  (the fork happens before `main()`, before the parent's probe has anything to inherit). The
+  `poll_for_unlink` daemon starts no ROS and writes nothing.
 - `create_callable` is kept by agnocast for CARET ("retained ... to ensure that CARET can be
   used"); if it is ever removed, callback deliveries need another hook (`callable_start` carries
   only the stack address).

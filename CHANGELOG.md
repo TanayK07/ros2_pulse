@@ -17,7 +17,9 @@ All notable changes to this project are documented here. Format follows
   `agnocast_hz` per endpoint, absent when zero. pulse-top and pulse-check read them.
   Fully counted with `ros-humble-agnocastlib` 2.3.4. `ros-jazzy-agnocastlib` 2.3.4 has no call to
   its publish and callback-delivery hooks left in the library, so on Jazzy only
-  `TakeSubscription` takes are counted.
+  `TakeSubscription` takes are counted. An agnocast publisher or callback subscription is
+  reported only once its hook has fired in the process, so an unreachable hook never shows a
+  running topic at 0 Hz or trips a rate or node rule.
 - **`agnocast` workflow.** Checks whether the build farm's `ros-<distro>-agnocastlib` (Humble,
   Jazzy) calls its publish and callback-delivery tracepoints through its PLT, which is what makes
   them interposable from inside the library, pinned per distro, and records whether a hosted

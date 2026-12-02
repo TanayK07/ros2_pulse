@@ -13,11 +13,15 @@
 //    take subscriptions by their object (agnocast_take), with a re-take of the same entry
 //    (take(allow_same_message=true)) not counted twice.
 //  - Unknown handles / ids never invent a topic.
+//  - publish / create_callable are called from inside libagnocast.so and may be unreachable
+//    (ros-jazzy-agnocastlib 2.3.4): until a hook fires once, its endpoints stay pending, so an
+//    unmeasurable topic is absent rather than a live topic at 0 Hz that trips rate rules.
 //  - The agnocast subset is ABSENT from the output when zero (text and jsonl), so every
 //    agnocast-free log stays byte-identical.
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <string>
@@ -25,14 +29,19 @@
 #include <vector>
 
 #include "ros2_pulse/core/log_reader.hpp"
+#include "ros2_pulse/core/rate_spec.hpp"
 #include "ros2_pulse/core/topic_registry.hpp"
 #include "ros2_pulse/core/window_format.hpp"
 
 using ros2_pulse::core::eEndpointSide;
+using ros2_pulse::core::eRateSide;
+using ros2_pulse::core::evaluateRateSpecWarnings;
 using ros2_pulse::core::formatWindow;
 using ros2_pulse::core::formatWindowJsonl;
 using ros2_pulse::core::parseLog;
 using ros2_pulse::core::sEndpointStat;
+using ros2_pulse::core::sRateRule;
+using ros2_pulse::core::sRateSpec;
 using ros2_pulse::core::sTopicStat;
 using ros2_pulse::core::TopicRegistry;
 
@@ -58,7 +67,7 @@ constexpr uint64_t CbId(uint32_t pid, uint32_t n) {
 
 TEST(AgnocastRegistry, PublishCountsTotalAndSubset) {
     TopicRegistry reg;
-    reg.onPublisherInit(H(0x10), nullptr, "/cloud");
+    reg.onAgnocastPublisherInit(H(0x10), nullptr, "/cloud");
     for (int i = 0; i < 20; ++i) reg.onAgnocastPublish(H(0x10));
     auto snap = reg.snapshot(2.0);
     const auto* s = findTopic(snap, "/cloud");
@@ -147,6 +156,10 @@ TEST(AgnocastRegistry, CallbackAndTakePathsDoNotCrossResolve) {
     TopicRegistry reg;
     reg.onAgnocastSubscriptionInit(H(0x40), nullptr, "/take", 0);
     reg.onAgnocastSubscriptionInit(H(0x50), nullptr, "/cb", CbId(3, 1));
+    // Prove the create_callable hook through another subscription, so /cb is bound (an
+    // unproven one would simply be absent) and the cross-resolve below is what is tested.
+    reg.onAgnocastSubscriptionInit(H(0x60), nullptr, "/proof", CbId(3, 2));
+    reg.onAgnocastCallable(CbId(3, 2));
     reg.onAgnocastCallable(0);
     reg.onAgnocastTake(H(0x50), 5);
     auto snap = reg.snapshot(1.0);
@@ -176,7 +189,7 @@ TEST(AgnocastRegistry, UnknownAndNullIgnored) {
 
 TEST(AgnocastRegistry, SnapshotResetsAgnocastCounts) {
     TopicRegistry reg;
-    reg.onPublisherInit(H(0x10), nullptr, "/cloud");
+    reg.onAgnocastPublisherInit(H(0x10), nullptr, "/cloud");
     reg.onAgnocastSubscriptionInit(H(0x20), nullptr, "/cloud", CbId(2, 1));
     reg.onAgnocastPublish(H(0x10));
     reg.onAgnocastCallable(CbId(2, 1));
@@ -197,7 +210,7 @@ TEST(AgnocastRegistry, EndpointsAttributedToNodes) {
     TopicRegistry reg(/*quiet_windows=*/1);
     reg.onNodeInit(H(0x1), "lidar", "/sensing");      // rcl node handle (rclcpp::Node)
     reg.onNodeInit(H(0x2), "filter", "/perception");  // agnocast::Node base
-    reg.onPublisherInit(H(0x10), H(0x1), "/points");
+    reg.onAgnocastPublisherInit(H(0x10), H(0x1), "/points");
     reg.onAgnocastSubscriptionInit(H(0x20), H(0x2), "/points", CbId(5, 1));
     reg.onAgnocastPublish(H(0x10));
     reg.onAgnocastCallable(CbId(5, 1));
@@ -264,7 +277,7 @@ TEST(AgnocastRegistry, FeedsGapTracking) {
 
 TEST(AgnocastRegistry, ConcurrentDeliveriesExact) {
     TopicRegistry reg;
-    reg.onPublisherInit(H(0x10), nullptr, "/cloud");
+    reg.onAgnocastPublisherInit(H(0x10), nullptr, "/cloud");
     reg.onAgnocastSubscriptionInit(H(0x20), nullptr, "/cloud", CbId(11, 1));
     constexpr int kThreads = 4;
     constexpr int kPer = 5000;
@@ -283,6 +296,195 @@ TEST(AgnocastRegistry, ConcurrentDeliveriesExact) {
     ASSERT_NE(s, nullptr);
     EXPECT_EQ(s->pub_agnocast_count, static_cast<uint64_t>(kThreads * kPer));
     EXPECT_EQ(s->recv_agnocast_count, static_cast<uint64_t>(kThreads * kPer));
+}
+
+// ---- unproven hooks (ros-jazzy-agnocastlib 2.3.4 never calls publish / create_callable) ----
+
+namespace {
+
+auto minHzSpec(const std::string& topic, eRateSide side) -> sRateSpec {
+    sRateSpec spec;
+    sRateRule rule;
+    rule.min_hz = 9.0;
+    rule.side = side;
+    spec.topics.emplace_back(topic, rule);
+    return spec;
+}
+
+}  // namespace
+
+// Inits seen, hooks never fire: nothing is bound, so no rate rule (either side, the default
+// being recv) can read a running topic as 0 Hz.
+TEST(AgnocastUnproven, InitsAloneBindNothingAndWarnNothing) {
+    TopicRegistry reg;
+    reg.onAgnocastPublisherInit(H(0x10), nullptr, "/pub_only");
+    reg.onAgnocastSubscriptionInit(H(0x20), nullptr, "/cb_only", CbId(3, 1));
+    for (int w = 0; w < 3; ++w) {
+        auto win = reg.snapshotWindow(1.0);
+        EXPECT_TRUE(win.topics.empty());
+        EXPECT_TRUE(win.endpoints.empty());
+        for (const auto& [topic, side] : {std::pair{"/pub_only", eRateSide::kPub},
+                                          std::pair{"/cb_only", eRateSide::kRecv}}) {
+            EXPECT_TRUE(evaluateRateSpecWarnings(minHzSpec(topic, side), win.topics,
+                                                 reg.activeNodes(), reg.knownNodes())
+                            .empty())
+                << topic;
+        }
+    }
+}
+
+// The first publish proves the hook for the whole process: every pending publisher binds, so
+// one that never publishes reads 0 Hz (and warns) like an rcl publisher would.
+TEST(AgnocastUnproven, FirstPublishBindsEveryPendingPublisher) {
+    TopicRegistry reg;
+    reg.onAgnocastPublisherInit(H(0x10), nullptr, "/live");
+    reg.onAgnocastPublisherInit(H(0x30), nullptr, "/dead");
+    reg.onAgnocastPublish(H(0x10));
+    auto snap = reg.snapshot(1.0);
+    ASSERT_NE(findTopic(snap, "/live"), nullptr);
+    ASSERT_NE(findTopic(snap, "/dead"), nullptr);
+    EXPECT_EQ(findTopic(snap, "/live")->pub_agnocast_count, 1u);
+    EXPECT_EQ(findTopic(snap, "/dead")->pub_inter_count, 0u);
+    const auto warns = evaluateRateSpecWarnings(minHzSpec("/dead", eRateSide::kPub), snap,
+                                                reg.activeNodes(), reg.knownNodes());
+    EXPECT_EQ(warns.size(), 1u);
+}
+
+// Once proven, later inits bind at once (no second pending phase).
+TEST(AgnocastUnproven, InitAfterProofBindsImmediately) {
+    TopicRegistry reg;
+    reg.onAgnocastPublisherInit(H(0x10), nullptr, "/a");
+    reg.onAgnocastPublish(H(0x10));
+    reg.onAgnocastSubscriptionInit(H(0x20), nullptr, "/b", CbId(4, 1));
+    reg.onAgnocastCallable(CbId(4, 1));
+    (void)reg.snapshot(1.0);
+    reg.onAgnocastPublisherInit(H(0x30), nullptr, "/late_pub");
+    reg.onAgnocastSubscriptionInit(H(0x40), nullptr, "/late_cb", CbId(4, 2));
+    auto snap = reg.snapshot(1.0);
+    EXPECT_NE(findTopic(snap, "/late_pub"), nullptr);
+    EXPECT_NE(findTopic(snap, "/late_cb"), nullptr);
+}
+
+// The two hooks are proven separately: a working publish hook says nothing about
+// create_callable, and a TakeSubscription (user-binary hook) is bound at once either way.
+TEST(AgnocastUnproven, HooksAreProvenIndependently) {
+    TopicRegistry reg;
+    reg.onAgnocastPublisherInit(H(0x10), nullptr, "/pub");
+    reg.onAgnocastSubscriptionInit(H(0x20), nullptr, "/cb", CbId(5, 1));
+    reg.onAgnocastSubscriptionInit(H(0x30), nullptr, "/take", 0);
+    reg.onAgnocastPublish(H(0x10));
+    auto snap = reg.snapshot(1.0);
+    EXPECT_NE(findTopic(snap, "/pub"), nullptr);
+    EXPECT_EQ(findTopic(snap, "/cb"), nullptr);
+    EXPECT_NE(findTopic(snap, "/take"), nullptr);
+    reg.onAgnocastCallable(CbId(5, 1));
+    snap = reg.snapshot(1.0);
+    ASSERT_NE(findTopic(snap, "/cb"), nullptr);
+    EXPECT_EQ(findTopic(snap, "/cb")->recv_agnocast_count, 1u);
+}
+
+// A node owning an unproven agnocast endpoint is not "known": its silence is unmeasured, so a
+// nodes: rule must not report it missing. Once proven, the node is judged normally.
+TEST(AgnocastUnproven, OwnerNodeLeftOutOfKnownNodesUntilProven) {
+    TopicRegistry reg(/*quiet_windows=*/1);
+    reg.onNodeInit(H(0x1), "lidar", "/sensing");
+    reg.onNodeInit(H(0x2), "other", "");
+    reg.onAgnocastPublisherInit(H(0x10), H(0x1), "/points");
+    sRateSpec spec;
+    spec.nodes = {"/sensing/lidar"};
+    for (int w = 0; w < 3; ++w) {
+        auto stats = reg.snapshot(1.0);
+        EXPECT_TRUE(
+            evaluateRateSpecWarnings(spec, stats, reg.activeNodes(), reg.knownNodes()).empty());
+    }
+    const auto known = reg.knownNodes();
+    EXPECT_EQ(known, std::vector<std::string>{"/other"});
+    reg.onAgnocastPublisherInit(H(0x30), nullptr, "/elsewhere");
+    reg.onAgnocastPublish(H(0x30));  // proves the hook; /points binds, never publishes
+    (void)reg.snapshot(1.0);
+    auto stats = reg.snapshot(1.0);
+    EXPECT_EQ(evaluateRateSpecWarnings(spec, stats, reg.activeNodes(), reg.knownNodes()).size(),
+              1u);
+}
+
+// A pending init at an address later reused by a live endpoint belonged to a dead object: the
+// flush must not re-home the live endpoint onto the dead one's topic.
+TEST(AgnocastUnproven, StalePendingNeverOverridesALaterEndpoint) {
+    TopicRegistry reg;
+    reg.onAgnocastPublisherInit(H(0x10), nullptr, "/dead_agnocast");
+    reg.onPublisherInit(H(0x10), nullptr, "/rcl");  // address recycled by an rcl publisher
+    reg.onAgnocastSubscriptionInit(H(0x20), nullptr, "/dead_cb", CbId(6, 1));
+    reg.onAgnocastSubscriptionInit(H(0x20), nullptr, "/new_cb", CbId(6, 2));
+    reg.onAgnocastPublisherInit(H(0x30), nullptr, "/other");
+    reg.onAgnocastPublish(H(0x30));
+    reg.onAgnocastCallable(CbId(6, 2));
+    reg.onPublish(H(0x10));
+    auto snap = reg.snapshot(1.0);
+    EXPECT_EQ(findTopic(snap, "/dead_agnocast"), nullptr);
+    EXPECT_EQ(findTopic(snap, "/dead_cb"), nullptr);
+    ASSERT_NE(findTopic(snap, "/rcl"), nullptr);
+    EXPECT_EQ(findTopic(snap, "/rcl")->pub_inter_count, 1u);
+    ASSERT_NE(findTopic(snap, "/new_cb"), nullptr);
+    EXPECT_EQ(findTopic(snap, "/new_cb")->recv_agnocast_count, 1u);
+}
+
+// rcl endpoints cannot outlive their node, and neither can a pending agnocast one: the node's
+// fini drops it, so a node later created at the same address is judged normally.
+TEST(AgnocastUnproven, NodeFiniDropsItsPendingEndpoints) {
+    TopicRegistry reg;
+    reg.onNodeInit(H(0x1), "old", "");
+    reg.onAgnocastPublisherInit(H(0x10), H(0x1), "/gone");
+    reg.onNodeFini(H(0x1));
+    reg.onNodeInit(H(0x1), "new", "");
+    const auto known = reg.knownNodes();
+    EXPECT_NE(std::find(known.begin(), known.end(), "/new"), known.end());
+    reg.onAgnocastPublisherInit(H(0x30), nullptr, "/x");
+    reg.onAgnocastPublish(H(0x30));
+    EXPECT_EQ(findTopic(reg.snapshot(1.0), "/gone"), nullptr);
+}
+
+// An init racing the very first publish of the process is never lost: it either lands in
+// pending before the one-time flush, or sees the hook proven and binds itself.
+TEST(AgnocastUnproven, InitRacingFirstPublishIsNeverLost) {
+    for (int round = 0; round < 20; ++round) {
+        TopicRegistry reg;
+        reg.onAgnocastPublisherInit(H(0x10), nullptr, "/first");
+        constexpr int kInits = 200;
+        std::thread initer([&reg] {
+            for (int i = 0; i < kInits; ++i) {
+                reg.onAgnocastPublisherInit(H(0x1000 + 16 * static_cast<uintptr_t>(i)), nullptr,
+                                            ("/t" + std::to_string(i)).c_str());
+            }
+        });
+        std::thread publisher([&reg] {
+            for (int i = 0; i < 50; ++i) reg.onAgnocastPublish(H(0x10));
+        });
+        initer.join();
+        publisher.join();
+        auto snap = reg.snapshot(1.0);
+        EXPECT_EQ(snap.size(), static_cast<size_t>(kInits + 1)) << "round " << round;
+        ASSERT_NE(findTopic(snap, "/first"), nullptr);
+        EXPECT_EQ(findTopic(snap, "/first")->pub_agnocast_count, 50u);
+    }
+}
+
+// callback_info_id is a small counter from 0; two subscriptions alternating on one thread must
+// each keep their own TLS slot (the raw (pid << 32 | id) put every id below 16 in slot 0).
+TEST(AgnocastRegistry, AlternatingCallbackSubscriptionsStayOnTheFastPath) {
+    TopicRegistry reg;
+    reg.onAgnocastSubscriptionInit(H(0x20), nullptr, "/a", CbId(77, 1));
+    reg.onAgnocastSubscriptionInit(H(0x30), nullptr, "/b", CbId(77, 2));
+    reg.onAgnocastCallable(CbId(77, 1));  // proves the hook, caches /a
+    reg.onAgnocastCallable(CbId(77, 2));  // caches /b
+    const auto before = reg.sharedLockLookups();
+    for (int i = 0; i < 100; ++i) {
+        reg.onAgnocastCallable(CbId(77, 1));
+        reg.onAgnocastCallable(CbId(77, 2));
+    }
+    EXPECT_EQ(reg.sharedLockLookups(), before);
+    auto snap = reg.snapshot(1.0);
+    EXPECT_EQ(findTopic(snap, "/a")->recv_agnocast_count, 101u);
+    EXPECT_EQ(findTopic(snap, "/b")->recv_agnocast_count, 101u);
 }
 
 // ---- output ----

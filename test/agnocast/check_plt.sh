@@ -15,9 +15,13 @@
 # call altogether (the wrappers are empty when agnocast is built without LTTng, and an
 # optimizer that treats them as non-interposable inlines them away).
 #
-# Per hook this prints "plt" (a JUMP_SLOT or GLOB_DAT relocation: interposable), "direct" (calls
-# to its own definition, no relocation) or "absent" (no call to it anywhere in the library). The
-# library is "interposable" only when both hooks are "plt".
+# Per hook this prints "direct" (at least one call or tail jump binds to the library's own
+# definition, so that traffic never reaches the probe, even when a relocation also exists: e.g.
+# one TU built -fno-semantic-interposition next to a plain one, or the address taken through a
+# GLOB_DAT while the calls stay local), "plt" (no direct call, and a JUMP_SLOT or GLOB_DAT
+# relocation: interposable; -fno-plt calls go through the GOT and print as <sym+0x..>, which
+# never counts as direct) or "absent" (neither). The library is "interposable" only when both
+# hooks are "plt".
 #
 # EXPECT (env) is the verdict this run must find: "interposable" (default) or "not-interposable".
 # A distro whose build farm deb is known not to be interposable is pinned to that, so CI turns
@@ -66,13 +70,13 @@ calls="$(objdump -d --no-show-raw-insn "$lib" | grep -oE '(call|jmp)[^<]*<[^>]+>
 verdict=interposable
 for sym in ros_trace_agnocast_publish ros_trace_agnocast_create_callable; do
     reloc="$(awk -v s="$sym" '$3 ~ /(JUMP_SLOT|GLOB_DAT)$/ && $5 == s' <<<"$relocs")"
-    n_plt="$(grep -cE "^call ${sym}@plt$" <<<"$calls" || true)"
-    n_direct="$(grep -cE "^call ${sym}(@@Base|@Base)?$" <<<"$calls" || true)"
-    if [ -n "$reloc" ]; then
-        how=plt
-    elif [ "$n_direct" -gt 0 ]; then
+    n_plt="$(grep -cE "^(call|jmp) ${sym}@plt$" <<<"$calls" || true)"
+    n_direct="$(grep -cE "^(call|jmp) ${sym}(@@Base|@Base)?$" <<<"$calls" || true)"
+    if [ "$n_direct" -gt 0 ]; then
         how=direct
         verdict=not-interposable
+    elif [ -n "$reloc" ]; then
+        how=plt
     else
         how=absent
         verdict=not-interposable
@@ -82,7 +86,7 @@ for sym in ros_trace_agnocast_publish ros_trace_agnocast_create_callable; do
 done
 
 echo "agnocast hooks the library itself calls (target: count):"
-grep -E '^call ros_trace_agnocast_' <<<"$calls" | sort | uniq -c | sed 's/^/  /' || echo "  (none)"
+grep -E '^(call|jmp) ros_trace_agnocast_' <<<"$calls" | sort | uniq -c | sed 's/^/  /' || echo "  (none)"
 
 echo "verdict: $verdict (expected: $expect)"
 [ "$verdict" = "$expect" ] || fail "libagnocast.so is $verdict, expected $expect"

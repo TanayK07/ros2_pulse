@@ -341,13 +341,27 @@ public:
     void onLoanedTake(const void* sub_handle);
 
     // --- agnocast (zero-copy IPC that bypasses rcl; its own ros_trace_agnocast_* hooks) ---
-    // agnocast publisher and node init carry the same shapes as rcl's, so the probe feeds them
-    // to onPublisherInit / onNodeInit. A publisher's node handle is the rcl node handle for an
-    // rclcpp::Node, or the agnocast::Node's own base address (named by agnocast_node_init).
+    // agnocast node init carries the same shape as rcl's, so the probe feeds it to onNodeInit.
+    // A publisher's node handle is the rcl node handle for an rclcpp::Node, or the
+    // agnocast::Node's own base address (named by agnocast_node_init).
+    //
+    // agnocast_publish and agnocast_create_callable are called from inside libagnocast.so, so
+    // they reach the probe only when that library calls them through its PLT (true for
+    // ros-humble-agnocastlib 2.3.4, false for ros-jazzy-agnocastlib 2.3.4). Reachability is a
+    // property of the library build, so it is decided once per hook, per process: until the
+    // hook has fired once, publishers and callback subscriptions are held PENDING (no topic,
+    // no endpoint, their node excluded from knownNodes()), because a bound endpoint that can
+    // never count reads as a live topic at 0 Hz and trips every rate rule on it. The first
+    // call of the hook binds everything pending; later inits bind at once, so a publisher that
+    // stops (or never starts) still reads 0 Hz once the hook is proven.
 
+    /// An agnocast publisher object at @p pub_handle on @p topic (agnocast_publisher_init).
+    void onAgnocastPublisherInit(const void* pub_handle, const void* node_handle,
+                                 const char* topic);
     /// An agnocast subscription object at @p sub_handle on @p topic. @p pid_callback_info_id is
     /// the id agnocast_create_callable carries for each delivery to this subscription's
-    /// callback; 0 for a TakeSubscription (counted at onAgnocastTake instead).
+    /// callback; 0 for a TakeSubscription (counted at onAgnocastTake, and bound at once: take
+    /// is called from the user's binary, so it is always reachable).
     void onAgnocastSubscriptionInit(const void* sub_handle, const void* node_handle,
                                     const char* topic, uint64_t pid_callback_info_id);
     /// One agnocast publish on the publisher object @p pub_handle (agnocast_publish). Counts
@@ -385,7 +399,9 @@ public:
     auto snapshotWindow(double window_s, bool fold_open_gap = true) -> sWindowSnapshot;
     auto activeNodes() const -> std::vector<std::string>;
     /// Every node ever initialized in this process, active or quiet. Lets the expected-rate
-    /// evaluator (ROADMAP R1) tell "aged out, warn" from "never ours, skip".
+    /// evaluator (ROADMAP R1) tell "aged out, warn" from "never ours, skip". A node that owns an
+    /// agnocast endpoint still waiting for its count hook to prove reachable is left out: its
+    /// traffic cannot be seen yet, so "quiet" would be a guess, not a measurement.
     auto knownNodes() const -> std::vector<std::string>;
 
     /// System/util topics excluded from output.
@@ -495,6 +511,20 @@ private:
     // Shared shape of the two agnocast receive paths: TLS hit, or a shared-lock lookup of
     // @p key in @p map (proving the endpoint on its first delivery), cached under @p kind.
     // nullptr when the key is unknown.
+    // Caller holds the write lock. Bind an agnocast callback (@p cb_key != nullptr) or take
+    // subscription, the shared body of onAgnocastSubscriptionInit and the pending flush.
+    void bindAgnocastSubscription(const void* sub_handle, const void* node_handle,
+                                  const char* topic, const void* cb_key);
+    // Caller holds the write lock. An agnocast object was initialized at @p handle while its
+    // hook is unproven: whatever is still bound there is a dead object whose fini we missed.
+    void retireBoundAt(const void* handle);
+    // Caller holds the write lock. A new object was initialized at @p handle: any pending
+    // agnocast init at that address belonged to a dead object and must never be flushed over it.
+    void dropPendingAt(const void* handle);
+    // Cold, once per process per hook: prove the hook and bind everything pending for it.
+    void proveAgnocastPublish();
+    void proveAgnocastCallable();
+
     auto lookupAgnocastRecv(const void* key, eTlsKind kind,
                             const std::unordered_map<const void*, sEndpointCounter*>& map)
         -> sEndpointCounter*;
@@ -545,6 +575,21 @@ private:
     // Kept apart from m_subhandle_to_counter's rcl-only verdict paths on purpose.
     std::unordered_map<const void*, sEndpointCounter*> m_agnocast_cb_to_counter;
     std::unordered_map<const void*, sEndpointCounter*> m_agnocast_take_to_counter;
+    // agnocast endpoints whose count hook has not fired yet in this process (see the agnocast
+    // block above): publisher handle -> init, and callback key -> init. Bound and cleared by the
+    // hook's first call. Guarded by m_mu.
+    struct sPendingAgnocast {
+        const void* handle;  // publisher / subscription object
+        const void* node_handle;
+        std::string topic;
+    };
+    std::unordered_map<const void*, sPendingAgnocast> m_agnocast_pending_pub;
+    std::unordered_map<const void*, sPendingAgnocast> m_agnocast_pending_cb;
+    // Set (under the write lock, never cleared) by the first agnocast_publish /
+    // agnocast_create_callable this process sees; read relaxed on the hot path, re-checked
+    // under the lock before the one-time bind.
+    std::atomic<bool> m_agnocast_publish_live{false};
+    std::atomic<bool> m_agnocast_callable_live{false};
     // Bumped (under the write lock) by every subscription init / ownership change and every
     // callback_added; part of the take-path and callback-path TLS tags, so a recycled rmw handle,
     // a late ownership mark or a re-registered callback is never served a stale cached verdict.

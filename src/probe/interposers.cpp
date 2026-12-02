@@ -698,7 +698,10 @@ ROS2_PULSE_EXPORT void ros_trace_callback_start(const void* callback, bool is_in
 // loop), so they reach us only when the compiled library still calls its own exported functions
 // through its PLT. ros-humble-agnocastlib 2.3.4 does; ros-jazzy-agnocastlib 2.3.4 has no call to
 // either left (empty wrappers, calls gone), so on Jazzy only the user-binary hooks fire. CI pins
-// both (.github/workflows/agnocast.yml, test/agnocast/check_plt.sh).
+// both (.github/workflows/agnocast.yml, test/agnocast/check_plt.sh). The registry therefore holds
+// agnocast publishers and callback subscriptions pending until their hook fires once in this
+// process (TopicRegistry::onAgnocastPublisherInit), so an unreachable hook reads as "no agnocast
+// endpoint here", never as a live topic at 0 Hz that every rate rule would flag.
 //
 // agnocast traffic is counted into the inter totals (it crossed a process boundary, through
 // shared memory instead of DDS) plus an agnocast subset, reported like LOAN. The agnocast ROS 2
@@ -723,8 +726,8 @@ ROS2_PULSE_EXPORT void ros_trace_agnocast_publisher_init(const void* publisher_h
                                                          const char* topic_name,
                                                          const size_t queue_depth) {
     ProbeRuntime::instance().ensureStarted();
-    ProbeRuntime::instance().registry().onPublisherInit(publisher_handle, node_handle,
-                                                        topic_name);
+    ProbeRuntime::instance().registry().onAgnocastPublisherInit(publisher_handle, node_handle,
+                                                                topic_name);
     static auto fn = realFn<void (*)(const void*, const void*, const char*, size_t)>(
         "ros_trace_agnocast_publisher_init");
     if (fn) fn(publisher_handle, node_handle, topic_name, queue_depth);

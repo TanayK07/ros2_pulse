@@ -106,5 +106,65 @@ def test_agnocast_hooks_count_through_the_probe():
         assert round(e["agnocast_hz"] * w) == N, e
 
 
+# The ros-jazzy-agnocastlib 2.3.4 shape: the inits (and takes) come from the user's binary and
+# reach the probe, but libagnocast.so never calls its publish / create_callable tracepoints. The
+# publisher and the callback subscription must then stay out of the output entirely: bound, they
+# would read as live topics at 0 Hz and fire every rate rule and node rule on them.
+CHILD_UNPROVEN = textwrap.dedent(f"""
+    import ctypes, sys, time
+    from ctypes import c_void_p, c_char_p, c_size_t, c_int64, c_uint64
+    lib = ctypes.CDLL(sys.argv[1])
+    def sig(name, *args):
+        f = getattr(lib, name)
+        f.argtypes = list(args)
+        f.restype = None
+        return f
+    node_init = sig("ros_trace_agnocast_node_init", c_void_p, c_char_p, c_char_p)
+    pub_init = sig("ros_trace_agnocast_publisher_init", c_void_p, c_void_p, c_char_p, c_size_t)
+    sub_init = sig("ros_trace_agnocast_subscription_init", c_void_p, c_void_p, c_void_p,
+                   c_void_p, c_char_p, c_char_p, c_size_t, c_uint64)
+    take = sig("ros_trace_agnocast_take", c_void_p, c_void_p, c_int64)
+
+    NODE, PUB, CB_SUB, TAKE_SUB = 0x1000, 0x2000, 0x3000, 0x4000
+    node_init(NODE, b"lidar", b"/sensing")
+    node_init(0x1100, b"fusion", b"/perception")
+    pub_init(PUB, NODE, b"/points", 5)
+    sub_init(CB_SUB, NODE, 0x9000, 0x9100, b"cb", b"/objects", 5, ({PID} << 32) | 1)
+    sub_init(TAKE_SUB, 0x1100, 0x9200, 0x9100, b"dummy_take/scan", b"/scan", 1, 0)
+    for i in range({N}):
+        take(TAKE_SUB, 0x6000 + i, i)  # the take path is reachable on every distro
+    time.sleep(1.3)  # several 0.3 s windows: the first and the exit one are never judged
+""")
+
+
+def test_unreachable_publish_and_callable_hooks_report_nothing(tmp_path):
+    so, _ = ph.probe_paths()
+    spec = tmp_path / "spec.yaml"
+    spec.write_text("topics:\n"
+                    "  /points:  {min_hz: 9, side: pub}\n"
+                    "  /objects: {min_hz: 9}\n"
+                    "nodes: [/sensing/lidar]\n")
+    out = tmp_path / "stats.jsonl"
+    env = dict(os.environ)
+    env.pop("LD_PRELOAD", None)
+    env.update({"ROS_TOPIC_STATS_OUTPUT_FILE": str(out), "ROS_TOPIC_STATS_FORMAT": "jsonl",
+                "ROS_TOPIC_STATISTICS_PUBLISH_PERIOD": "0.3",
+                "ROS_TOPIC_STATS_EXPECTED": str(spec)})
+    subprocess.run([sys.executable, "-c", CHILD_UNPROVEN, so], env=env, check=True, timeout=30)
+    recs = [json.loads(line) for line in out.read_text().splitlines() if line.strip()]
+    judged = [r for r in recs if not r.get("partial")]
+    assert len(judged) >= 2, recs  # windows the spec was actually evaluated on
+    taken = 0
+    for rec in recs:
+        assert rec["warns"] == [], rec
+        assert _counts(rec, "/points") is None, rec
+        assert _counts(rec, "/objects") is None, rec
+        assert {e["topic"] for e in rec["endpoints"]} <= {"/scan"}, rec["endpoints"]
+        scan = _counts(rec, "/scan")
+        if scan is not None and "recv_agnocast_hz" in scan:
+            taken += round(scan["recv_agnocast_hz"] * rec["window_s"])
+    assert taken == N, recs
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
