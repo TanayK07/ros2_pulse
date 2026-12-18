@@ -66,16 +66,41 @@ jobs:
         run: |
           source install/setup.bash
           # run.sh's defaults otherwise (rmw_fastrtps_cpp, UDPv4); one short repeat. WORK_US=0:
-          # this job checks the plumbing (every published message is counted as a callback),
-          # not the effect. With the scenario's 1000 us, best effort depth 1 already falls 15-25 %
-          # behind at 200 Hz on a shared 2-vCPU runner, which is the gap the test is about.
+          # this job checks the plumbing, not the effect.
           export OUT="$PWD/flood_out" PUB_HZ=200 REPEATS=1 WORK_US=0
           bash examples/flood_compare/run.sh reliable 10 8
           bash examples/flood_compare/run.sh best_effort 1 8
-          grep -h 'flood_publisher: sent' "$OUT"/*/publisher.log
-          # no wire capture here: the gate compares callbacks with the probe's publish rate
           python3 examples/flood_compare/compare.py "$OUT" --csv "$OUT/table.csv" \
-            --totals-csv "$OUT/totals.csv" --max-diff-pct 10
+            --totals-csv "$OUT/totals.csv"
+      - name: The probe's totals match what the nodes counted themselves
+        run: |
+          # Best effort at depth 1 may lose messages on a busy runner, even with no work in the
+          # callback (18 % in one run), so a loss limit on it would test the runner. What has to
+          # hold is that the probe saw exactly the messages the nodes published and received.
+          python3 - flood_out <<'PY'
+          import csv, pathlib, re, sys
+          out = pathlib.Path(sys.argv[1])
+          rows = list(csv.DictReader(open(out / "totals.csv", encoding="utf-8")))
+          assert {r["combo"] for r in rows} == {"reliable_d10", "best_effort_d1"}, rows
+          failed = False
+          for row in rows:
+              run = out / row["run"]
+              own = {
+                  "sent_msgs": re.search(r"flood_publisher: sent (\d+)",
+                                         (run / "publisher.log").read_text()),
+                  "cb_msgs": re.search(r"flood_controller: (\d+) callbacks",
+                                       (run / "controller.log").read_text()),
+              }
+              for key, match in own.items():
+                  node, probe = int(match.group(1)), float(row[key])
+                  ok = node > 0 and abs(probe - node) < 1
+                  print(f"{row['run']} {key}: node {node}, probe {probe:g} {'ok' if ok else 'MISMATCH'}")
+                  failed |= not ok
+              if row["reliability"] == "reliable" and float(row["cb_over_sent"]) < 0.9:
+                  print(f"{row['run']}: reliable run lost messages, {row['cb_over_sent']} received")
+                  failed = True
+          sys.exit(failed)
+          PY
       - name: Upload the run
         if: always()
         uses: actions/upload-artifact@v4
