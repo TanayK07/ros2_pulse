@@ -5,6 +5,10 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-19
+
+agnocast traffic is counted: fully with Humble's `agnocastlib` 2.3.4, takes only with Jazzy's. Nothing changes for processes without agnocast. pulse-top 0.9.0 reads the new fields and looks in `ROS_TOPIC_STATS_OUTPUT_DIR` for logs.
+
 ### Added
 - **agnocast traffic is counted.** [agnocast](https://github.com/autowarefoundation/agnocast)
   moves messages through shared memory and never reaches rcl, so its publishes and deliveries

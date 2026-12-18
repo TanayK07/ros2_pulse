@@ -24,7 +24,7 @@ rmw and no ROS rebuild.
 
 **Related work.** [CARET](https://tier4.github.io/caret_doc/) (Tier IV) independently validates
 this exact mechanism at Autoware scale, LD_PRELOAD function hooking over the tracetools layer,
-but points it at deep offline latency/chain analysis (LTTng sessions, forked rclcpp, Jupyter
+but points it at deep offline latency/chain analysis (LTTng sessions, a source build, Jupyter
 post-processing). ros2_pulse makes the opposite trade: zero dependencies and an always-on,
 online Hz file. See `docs/ALTERNATIVES.md` for the full landscape.
 

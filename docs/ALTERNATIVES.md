@@ -158,7 +158,7 @@ tool meets all five. Rundown:
 | Built-in topic stats (Humble) | ❌ (#2911) | yes (/statistics) | none | opt-in | period/age not Hz | ❌ |
 | Built-in topic stats (rolling) | removed (#3203) | | | | | |
 | ros2_tracing / LTTng | ✅ | none (CTF disk) | sessiond | ❌ Humble / ✅ Jazzy+ | ❌ (offline) | ✅ (offline) |
-| CARET (Tier IV) | ✅ | none (CTF disk) | sessiond | ❌ (forked rclcpp, source build) | ❌ (offline) | possible |
+| CARET (Tier IV) | ✅ | none (CTF disk) | sessiond | ❌ (source build, forked rclcpp on Humble) | ❌ (offline) | possible |
 | `diagnostic_updater` | ❌ | yes (/diagnostics) | none | ❌ (per-node source changes) | vs bounds | ❌ |
 | eBPF uprobe | ✅ | none (kernel map) | CAP_SYS_ADMIN | ✅ | needs script | possible |
 | DDS monitor | ❌ | monitor traffic | none | ✅ | ❌ | partial |
