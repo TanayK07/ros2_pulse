@@ -39,6 +39,10 @@ def load(run):
                     for k in counts:
                         counts[k] += t.get(k + "_hz", 0) * w["window_s"]
     out["counts"] = {k: round(v) for k, v in counts.items()}
+    # with the probe on, the counts have to agree with the condition
+    meta = json.load(open(f"{run}/meta.json"))
+    if meta["probe"] and (out["counts"]["recv_inter"] > 0) != bool(meta["monitor"]):
+        raise ValueError(f"{run}: monitor={meta['monitor']} but {out['counts']} on {TOPIC}")
     out["died"] = sorted({l.split("[ERROR] [")[1].split("]")[0] for l in open(f"{run}/launch.log")
                           if "process has died" in l})
     return out

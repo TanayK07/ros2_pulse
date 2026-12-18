@@ -36,7 +36,7 @@ jobs:
       - name: Two blocks of monitor x probe
         run: |
           docker run --rm --net host --ipc host --user root -v "$PWD:/w" -v "$PWD/pulse:/pulse:ro" -v "$PWD/data:/data" -w /w \
-            -e LAUNCH_ARGS="planning:=false control:=false data_path:=/data/ml_models" \
+            -e LAUNCH_ARGS="localization:=false planning:=false control:=false data_path:=/data/ml_models" \
             --entrypoint bash ghcr.io/autowarefoundation/autoware:universe-jazzy bench/autoware/run_blocks.sh /w/out ${{ matrix.job }}
           sudo chown -R "$USER" out; mkdir r && cp -r out "r/job${{ matrix.job }}"; python3 bench/autoware/analyze.py r
       - uses: actions/upload-artifact@v4

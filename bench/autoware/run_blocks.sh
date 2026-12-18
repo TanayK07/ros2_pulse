@@ -11,7 +11,7 @@ for block in 0 1; do
   [ "$block" = 0 ] && order=("${first[@]}") || order=("${second[@]}")
   for c in "${order[@]}"; do
     read -r monitor probe <<< "$c"
-    "$HERE/run_one.sh" "$OUT/b${block}_m${monitor}_p${probe}" "$monitor" "$probe" "${RATE:-0.5}"
+    "$HERE/run_one.sh" "$OUT/b${block}_m${monitor}_p${probe}" "$monitor" "$probe" "${RATE:-0.5}" || exit 1
     echo "$(date +%T) job $JOB block $block monitor $monitor probe $probe done"
   done
 done
