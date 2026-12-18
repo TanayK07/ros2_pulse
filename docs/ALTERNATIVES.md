@@ -68,13 +68,19 @@ tool meets all five. Rundown:
   hooking over the tracetools layer to add/observe tracepoints without rebuilding ROS core.
   Independent, production-scale validation that preload-over-tracetools is sound.
 - **Gap (for this use case).** CARET is a *deep offline analysis* suite: it requires **LTTng**
-  recording sessions, a **forked/patched rclcpp** for its extra tracepoints, a from-source build
-  (no apt package), and Jupyter/CLI post-processing. Superb for "why is my pipeline slow";
+  recording sessions, a from-source build (no apt package; on Humble with **forked rclcpp and
+  ros2_tracing** for its extra tracepoints, on Jazzy with the stock ones), and Jupyter/CLI
+  post-processing. Superb for "why is my pipeline slow";
   heavyweight for "is every topic flowing right now".
 - **Relationship.** Same hook layer, opposite trade: CARET maximizes analytical depth at
   deployment cost; ros2_pulse maximizes deployability (zero deps, always-on, online Hz file) at
   analytical depth. They compose: pulse for 24/7 fleet monitoring, CARET for the deep dive when
   pulse flags something.
+- **Both at once.** `LD_PRELOAD=libros2_pulse.so:libcaret.so` works: the probe forwards every
+  tracepoint, and CARET records the same event types as alone. The other order does not: CARET
+  replaces the init tracepoints without calling the next library, so the probe never learns a
+  topic name and writes no file. `test/caret/test_caret_stacking.py` pins both orders on Jazzy
+  with caret_trace v0.7.3. Humble, with CARET's forks, is not tested.
 
 ### `diagnostic_updater` topic diagnostics: the in-code incumbent
 - **What.** `diagnostic_updater::TopicDiagnostic` / `HeaderlessTopicDiagnostic`: the standard ROS

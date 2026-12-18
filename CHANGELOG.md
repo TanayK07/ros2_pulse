@@ -24,6 +24,10 @@ All notable changes to this project are documented here. Format follows
   Jazzy) calls its publish and callback-delivery tracepoints through its PLT, which is what makes
   them interposable from inside the library, pinned per distro, and records whether a hosted
   runner can load the agnocast kernel module (it can).
+- **Tested together with CARET.** A `CARET` workflow preloads the probe and tier4's caret_trace
+  v0.7.3 into the same processes on Jazzy under a live LTTng session. With the probe first both
+  are complete; with `libcaret.so` first, as CARET's `setenv_caret.bash` leaves it, the probe
+  reports nothing. The README has the order to use.
 
 ## [0.9.3] - 2026-11-30
 
