@@ -1,0 +1,76 @@
+name: CARET
+
+# ros2_pulse and CARET (tier4/caret_trace) preloaded together on Jazzy, where CARET runs on the
+# stock rclcpp. On Humble CARET needs its own rclcpp and ros2_tracing forks, not covered here.
+# test/caret/test_caret_stacking.py has what is checked and why the preload order matters.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/probe/**'
+      - 'test/caret/**'
+      - '.github/workflows/caret.yml'
+  pull_request:
+    paths:
+      - 'src/probe/**'
+      - 'test/caret/**'
+      - '.github/workflows/caret.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: caret-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stacking:
+    name: preloaded with CARET (jazzy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      image: ros:jazzy
+      options: --shm-size=1g
+    env:
+      CARET_TRACE_REF: v0.7.3
+      CARET_TEST_OUT: /tmp/caret_stacking
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ws/src/ros2_pulse
+      - name: Get CARET and the dependencies
+        shell: bash
+        run: |
+          git clone -q --depth 1 -b "$CARET_TRACE_REF" https://github.com/tier4/caret_trace.git ws/src/caret_trace
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends babeltrace2 lttng-tools python3-pytest uuid-dev
+          rosdep update --rosdistro jazzy > /dev/null
+          rosdep install -y -q --rosdistro jazzy --from-paths ws/src --ignore-src \
+            --skip-keys "caret_lint_common uuid"
+      - name: Build
+        shell: bash
+        working-directory: ws
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          colcon build --event-handlers console_direct+ \
+            --packages-up-to ros2_pulse caret_trace --cmake-args -DCMAKE_BUILD_TYPE=Release
+      - name: Run
+        shell: bash
+        working-directory: ws
+        run: |
+          source install/setup.bash
+          lttng-sessiond --daemonize --no-kernel
+          python3 -m pytest -v -rA src/ros2_pulse/test/caret/test_caret_stacking.py
+      - name: Show what was recorded
+        if: always()
+        shell: bash
+        run: |
+          cd "$CARET_TEST_OUT" || exit 0
+          for f in */events.txt */*.stderr; do echo "== $f"; cat "$f"; done
+          for f in */*.log; do echo "== $f"; tail -25 "$f"; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: caret-stacking
+          path: /tmp/caret_stacking
