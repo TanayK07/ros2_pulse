@@ -23,7 +23,10 @@ jobs:
           U=https://autoware-files.s3.us-west-2.amazonaws.com
           (curl -fsSL $U/maps/demos/sample-map-rosbag.zip -o m.zip && unzip -q m.zip -d data/maps) & M=$!
           (curl -fsSL $U/recordings/bags/demos/sample-rosbag.zip -o b.zip && unzip -q b.zip -d data/recordings/bags) & D=$!
-          wait $B || { tail -50 build.log; exit 1; }; wait $P && wait $M && wait $D
+          # launch parses the models' parameter files; the models themselves need a GPU
+          (pipx install huggingface_hub > /dev/null 2>&1; for m in lidar_centerpoint@v4.1 tensorrt_yolox@v1.0 traffic_light_classifier@v4.0 traffic_light_fine_detector@main; do
+             hf download "AutowareFoundation/${m%@*}" --revision "${m#*@}" --local-dir "data/ml_models/${m%@*}" > /dev/null || exit 1; done) & H=$!
+          wait $H; wait $B || { tail -50 build.log; exit 1; }; wait $P && wait $M && wait $D
           docker image inspect ghcr.io/autowarefoundation/autoware:universe-jazzy --format '{{index .RepoDigests 0}} {{.Created}}'
           find pulse -name libros2_pulse.so; ls -R data | head -30; df -h /
       - name: Recon run
@@ -31,11 +34,10 @@ jobs:
           docker run --rm --net host --ipc host --user root -v "$PWD:/w" -v "$PWD/pulse:/pulse:ro" -v "$PWD/data:/data" -w /w \
             --entrypoint bash ghcr.io/autowarefoundation/autoware:universe-jazzy -c '
             env | grep -i "RMW\|DDS\|ROS" ; source /opt/autoware/setup.bash
-            ros2 launch autoware_launch logging_simulator.launch.xml --show-args | grep "^    .*:" 
             ros2 pkg list | grep -i "centerpoint\|ground_seg\|topic_state\|component_state\|tensorrt\|agnocast"
             ros2 bag info /data/recordings/bags/sample-rosbag
-            LAUNCH_ARGS="planning:=false control:=false" bash bench/autoware/run_one.sh /w/out/recon 1 1 1.0'
-          echo "== launch.log head/tail"; head -40 out/recon/launch.log | cut -c1-250; grep -i "error\|exception\|not found\|died" out/recon/launch.log | cut -c1-250 | sort | uniq -c | sort -rn | head -40; tail -15 out/recon/launch.log | cut -c1-250
+            LAUNCH_ARGS="planning:=false control:=false data_path:=/data/ml_models" bash bench/autoware/run_one.sh /w/out/recon 1 1 1.0'
+          echo "== launch.log head/tail"; grep -c 'process started' out/recon/launch.log; grep -i "error\|exception\|not found\|died" out/recon/launch.log | cut -c1-250 | sort | uniq -c | sort -rn | head -40; tail -15 out/recon/launch.log | cut -c1-250
           tail -5 out/recon/bag.log
           python3 - <<'PY'
           import glob, json
