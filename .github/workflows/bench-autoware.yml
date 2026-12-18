@@ -1,0 +1,60 @@
+name: bench autoware topic_state_monitor
+on:
+  push:
+    branches: ['bench/autoware-*']
+jobs:
+  recon:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk, kernel settings
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          sudo sysctl -w net.core.rmem_max=2147483647 net.ipv4.ipfrag_high_thresh=134217728
+          sudo ip link set lo multicast on
+          df -h /; nproc; lscpu | grep "Model name"
+      - name: Probe, image and data (in parallel)
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/pulse:/pulse" -w /pulse ros:jazzy bash -c \
+            "source /opt/ros/jazzy/setup.bash && colcon build --base-paths /src --packages-select ros2_pulse --cmake-args -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release" > build.log 2>&1 & B=$!
+          docker pull -q ghcr.io/autowarefoundation/autoware:universe-jazzy & P=$!
+          mkdir -p data/maps data/recordings/bags
+          U=https://autoware-files.s3.us-west-2.amazonaws.com
+          (curl -fsSL $U/maps/demos/sample-map-rosbag.zip -o m.zip && unzip -q m.zip -d data/maps) & M=$!
+          (curl -fsSL $U/recordings/bags/demos/sample-rosbag.zip -o b.zip && unzip -q b.zip -d data/recordings/bags) & D=$!
+          wait $B || { tail -50 build.log; exit 1; }; wait $P && wait $M && wait $D
+          docker image inspect ghcr.io/autowarefoundation/autoware:universe-jazzy --format '{{index .RepoDigests 0}} {{.Created}}'
+          find pulse -name libros2_pulse.so; ls -R data | head -30; df -h /
+      - name: Recon run
+        run: |
+          docker run --rm --net host --ipc host --user root -v "$PWD:/w" -v "$PWD/pulse:/pulse:ro" -v "$PWD/data:/data" -w /w \
+            --entrypoint bash ghcr.io/autowarefoundation/autoware:universe-jazzy -c '
+            env | grep -i "RMW\|DDS\|ROS" ; source /opt/autoware/setup.bash
+            ros2 launch autoware_launch logging_simulator.launch.xml --show-args | grep "^    .*:" 
+            ros2 pkg list | grep -i "centerpoint\|ground_seg\|topic_state\|component_state\|tensorrt\|agnocast"
+            ros2 bag info /data/recordings/bags/sample-rosbag
+            LAUNCH_ARGS="planning:=false control:=false" bash bench/autoware/run_one.sh /w/out/recon 1 1 1.0'
+          echo "== launch.log head/tail"; head -40 out/recon/launch.log | cut -c1-250; grep -i "error\|exception\|not found\|died" out/recon/launch.log | cut -c1-250 | sort | uniq -c | sort -rn | head -40; tail -15 out/recon/launch.log | cut -c1-250
+          tail -5 out/recon/bag.log
+          python3 - <<'PY'
+          import glob, json
+          r = lambda f: {l.split("\t")[0]: l.rstrip("\n").split("\t")[1:] for l in open(f) if l.count("\t") == 2}
+          a, b = r("out/recon/before.tsv"), r("out/recon/after.tsv")
+          rows = sorted(((float(v[0]) - float(a.get(p, [0])[0])) / 100, p, v[1]) for p, v in b.items())[::-1]
+          print("cpu seconds over the playback")
+          for s, p, c in rows[:30]: print(f"{s:8.2f} {p:>7} {c[:160]}")
+          for p, c in ((p, v[1]) for p, v in b.items() if "obstacle_segmentation_pointcloud" in v[1]): print("monitor", p, c[:300])
+          for f in glob.glob("out/recon/pulse/*.log"):
+              n = {}
+              for l in open(f):
+                  w = json.loads(l)
+                  for t in w["topics"]:
+                      if "obstacle_segmentation" in t["topic"] or "concatenated" in t["topic"]:
+                          e = n.setdefault(t["topic"], [0, 0, 0, 0])
+                          for i, k in enumerate(("pub_inter_hz", "pub_intra_hz", "recv_inter_hz", "recv_intra_hz")): e[i] += t.get(k, 0) * w["window_s"]
+              for t, e in n.items(): print(f.split("/")[-1], t, "pub inter/intra, recv inter/intra:", [round(x) for x in e])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: recon, path: out}
