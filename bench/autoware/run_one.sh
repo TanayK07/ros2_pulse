@@ -37,19 +37,11 @@ setsid "${ENV[@]}" ros2 launch autoware_launch logging_simulator.launch.xml \
 LAUNCH=$!
 sleep "${WARMUP:-45}"
 
-snap() { # pid, utime+stime in ticks, command line
-  for s in /proc/[0-9]*/stat; do
-    p=${s#/proc/}; p=${p%/stat}
-    t=$(sed 's/^.*) //' "$s" 2>/dev/null | awk '{print $12+$13}') || continue
-    c=$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | cut -c1-400)
-    [ -n "$c" ] && printf '%s\t%s\t%s\n' "$p" "$t" "$c"
-  done
-  printf 'total\t%s\tall cpus, not idle\n' "$(awk '/^cpu /{print $2+$3+$4+$7+$8}' /proc/stat)"
-  printf 'idle\t%s\tall cpus, idle\n' "$(awk '/^cpu /{print $5+$6}' /proc/stat)"
-}
-snap > "$OUT/before.tsv"; date +%s.%N > "$OUT/start"
+HERE=$(dirname "$(readlink -f "$0")")
+[ -n "${SIZE_PROBE:-}" ] && { python3 "$HERE/cloud_size.py" > "$OUT/cloud_size.txt" 2>&1 & }
+python3 "$HERE/snapshot.py" > "$OUT/before.json"
 ros2 bag play "$DATA/recordings/bags/sample-rosbag" -r "$RATE" > "$OUT/bag.log" 2>&1
-date +%s.%N > "$OUT/end"; snap > "$OUT/after.tsv"
+python3 "$HERE/snapshot.py" > "$OUT/after.json"
 printf '{"monitor":%s,"probe":%s,"rate":%s}\n' "$MONITOR" "$PROBE" "$RATE" > "$OUT/meta.json"
 kill -INT -- "-$LAUNCH" 2>/dev/null
 for _ in $(seq 20); do kill -0 "$LAUNCH" 2>/dev/null || break; sleep 1; done
