@@ -48,8 +48,14 @@ nodes are alive? The existing tools each fall short of answering it.
   backend (Jazzy and newer trace out of the box).
 - CARET (Tier IV) uses the same hook layer as this probe, LD_PRELOAD over tracetools, which is
   a useful independent validation of the mechanism. It is built for deep offline latency and
-  chain analysis and needs LTTng, a forked rclcpp and Jupyter post-processing. Complementary,
-  not always-on.
+  chain analysis and needs LTTng, a source build (on Humble with forked rclcpp and ros2_tracing)
+  and Jupyter post-processing. Complementary, not always-on. Both can be preloaded together, but
+  the probe has to come first. CARET's `setenv_caret.bash` sets `LD_PRELOAD`, so source it and
+  then run
+  `export LD_PRELOAD=$(ros2 pkg prefix ros2_pulse)/lib/libros2_pulse.so:$LD_PRELOAD`. With
+  `libcaret.so` first the probe writes nothing, because CARET does not pass the node, publisher
+  and subscription init tracepoints on. [CI-tested](test/caret/test_caret_stacking.py) on Jazzy
+  under a live LTTng session.
 - eBPF uprobes need `CAP_SYS_ADMIN`, debugfs and a kernel with BTF and uprobes, which is often
   a non-starter on Jetson and other embedded targets, and they pay a kernel trap per message.
 
