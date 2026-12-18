@@ -28,6 +28,14 @@ All notable changes to this project are documented here. Format follows
   v0.7.3 into the same processes on Jazzy under a live LTTng session. With the probe first both
   are complete; with `libcaret.so` first, as CARET's `setenv_caret.bash` leaves it, the probe
   reports nothing. The README has the order to use.
+- **`examples/flood_compare/`: wire rate vs probe rates, per window.** A minimal rclcpp `/cmd_vel`
+  controller (single-threaded executor, QoS reliability and depth as parameters, a `work_us`
+  busy wait) in its own example package, not part of the ros2_pulse build. `run.sh` runs it under
+  the probe for the six reliable / best effort x depth 1, 10, 100 combos, 3 repeats of 60 s each,
+  on `rmw_fastrtps_cpp` pinned to UDPv4 so the traffic is on the wire, with 1 s jsonl windows.
+  `compare.py` (stdlib) lines a wire capture's CSV up with the probe's publish and callback rates
+  window by window, totals each run (partial windows included) and groups the repeats by combo.
+  A new CI workflow runs its tests and builds and runs the controller under the probe on Jazzy.
 
 ## [0.9.3] - 2026-11-30
 
