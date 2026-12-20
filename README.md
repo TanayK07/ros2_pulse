@@ -9,7 +9,7 @@ under a nanosecond per message; the whole probe costs about 2 % of workload CPU 
 Linux only: the probe is an `LD_PRELOAD` shim, tested on glibc. macOS and Windows are not supported.
 
 [![CI](https://github.com/TanayK07/ros2_pulse/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/TanayK07/ros2_pulse/actions/workflows/ci.yml)
-[![ROS 2](https://img.shields.io/badge/ROS%202-Humble%20%7C%20Jazzy%20%7C%20Kilted-blue)](https://docs.ros.org/)
+[![ROS 2](https://img.shields.io/badge/ROS%202-Humble%20%7C%20Jazzy%20%7C%20Lyrical-blue)](https://docs.ros.org/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-tanayk07.github.io%2Fros2__pulse-7b61c4)](https://tanayk07.github.io/ros2_pulse/)
 
@@ -138,15 +138,16 @@ The pure C++ core (`core/`) has no ROS dependency and is unit tested on its own;
 
 ### apt
 
-Binary packages are built for Humble, Jazzy, Kilted and Lyrical:
+Binary packages are built for Humble, Jazzy and Lyrical:
 
 ```bash
 sudo apt update && sudo apt install ros-$ROS_DISTRO-ros2-pulse
 ```
 
-All four are in the main ROS 2 apt repository, so that line is all they need. A new release
-sits in `ros2-testing` for a few weeks before the distro's next sync; to get it before that,
-add the testing repository first:
+All three are in the main ROS 2 apt repository, so that line is all they need. Kilted reached end
+of life on November 30, 2026: the line still installs 0.9.2 there, and newer versions need a
+[source build](#from-source). A new release sits in `ros2-testing` for a few weeks before the
+distro's next sync; to get it before that, add the testing repository first:
 
 ```bash
 echo "deb [signed-by=/usr/share/keyrings/ros2-archive-keyring.gpg] http://packages.ros.org/ros2-testing/ubuntu $(. /etc/os-release && echo $UBUNTU_CODENAME) main" \
@@ -176,7 +177,7 @@ pipx install ros2-pulse-top
 
 Or `uv tool install ros2-pulse-top`. Containers and the system-pip route: [pulse-top install](tools/pulse-top/#install).
 
-Requires ROS 2 Humble, Jazzy, Kilted or Lyrical (all CI-tested on stock `ros:<distro>` images,
+Requires ROS 2 Humble, Jazzy or Lyrical (all CI-tested on stock `ros:<distro>` images,
 see [Compatibility](#compatibility)) and a `libtracetools.so` with instrumentation compiled in,
 which is the default on stock and Isaac binaries. Verify with:
 
@@ -721,7 +722,8 @@ are in [`test/orin/RESULTS.md`](test/orin/RESULTS.md).
 |---|---|---|
 | Humble (LTS, EOL 2027) | CI-tested | tracetools ships without the LTTng backend, the case where this probe is the only zero-rebuild option |
 | Jazzy (LTS, EOL 2029) | CI-tested | full suite green on stock `ros:jazzy`; tracetools is LTTng-enabled and the probe forwards, so a live tracing session coexists |
-| Kilted | CI-tested | full suite green on stock `ros:kilted` |
+| Lyrical (LTS, EOL 2031) | CI-tested | full suite green on stock `ros:lyrical`; tracetools moved LTTng into `libtracetools_provider.so` and the probe forwards the same way |
+| Kilted | end of life | EOL November 2026; apt stays at 0.9.2, CI still runs the suite on stock `ros:kilted` |
 | Rolling | non-blocking CI lane | observational, watches upstream churn |
 | Iron | not targeted | EOL December 2024 |
 

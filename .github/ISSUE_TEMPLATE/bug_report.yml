@@ -6,7 +6,7 @@ body:
     id: distro
     attributes:
       label: ROS 2 distro
-      placeholder: humble / jazzy / kilted / rolling
+      placeholder: humble / jazzy / lyrical / rolling
     validations:
       required: true
   - type: input

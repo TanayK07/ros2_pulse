@@ -29,7 +29,7 @@ Install
 
 .. code-block:: bash
 
-   sudo apt install ros-$ROS_DISTRO-ros2-pulse   # Humble, Jazzy, Kilted
+   sudo apt install ros-$ROS_DISTRO-ros2-pulse   # Humble, Jazzy, Lyrical
    pipx install ros2-pulse-top                   # optional: pulse-top and pulse-export
 
 Try it
