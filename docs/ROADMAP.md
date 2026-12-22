@@ -52,4 +52,5 @@ it. Measured cost: +24 ns per message on x86-64, +51 ns on a Jetson AGX Orin
 - Callback names via `rclcpp_callback_register`, for readable labels: open.
 - An opt-in Prometheus/OpenTelemetry exporter that reads the log as a sidecar, so the probe
   itself stays network-free: open.
-- apt packages through bloom/rosdistro for humble, jazzy and kilted: open.
+- apt packages through bloom/rosdistro for humble, jazzy and lyrical: done. Kilted got them up to
+  0.9.2, before its end of life.
